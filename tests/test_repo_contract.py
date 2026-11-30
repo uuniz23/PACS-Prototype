@@ -1,0 +1,624 @@
+"""Repo 계약 테스트: 모든 Repo 구현이 같은 행동을 하는지 확인한다.
+
+같은 테스트를 `repo` fixture가 주는 구현마다 한 번씩 돌린다.
+지금은 InMemoryRepo 하나다. FirestoreRepo(T04 PR 2)를 만들면 아래 `_IMPLEMENTATIONS`에
+한 줄을 더한다. 키가 없는 환경(GitHub Actions)에서는 그 줄이 건너뛰기(skip)가 되게 한다.
+
+테스트를 추가할 때 지킬 것:
+- 시각 순서를 보는 테스트는 `tick()`으로 만들기 사이에 잠깐 쉰다(진짜 DB는 시각이 같을 수 있다).
+- 특정 구현의 내부(`_cases` 같은 속성)를 보지 않는다. Repo 메서드로만 확인한다.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import FrozenInstanceError
+from datetime import timezone
+
+import pytest
+
+from app.services.repo import (
+    ConflictError,
+    InvalidValueError,
+    NotFoundError,
+    Repo,
+    STATUS_ASSIGNED,
+    STATUS_IN_REVIEW,
+    STATUS_RECEIVED,
+)
+from tests.fakes.memory_repo import InMemoryRepo
+
+SHA = "a" * 64
+
+
+def _memory() -> Repo:
+    return InMemoryRepo()
+
+
+# PR 2에서 ("firestore", _firestore) 한 줄을 더한다.
+_IMPLEMENTATIONS = [("memory", _memory)]
+
+
+@pytest.fixture(params=[name for name, _ in _IMPLEMENTATIONS])
+def repo(request) -> Repo:
+    factory = dict(_IMPLEMENTATIONS)[request.param]
+    return factory()
+
+
+def tick() -> None:
+    """만든 시각이 서로 달라지도록 잠깐 쉰다."""
+    time.sleep(0.003)
+
+
+@pytest.fixture
+def case(repo):
+    return repo.create_case(exam_type="chest_xray", registrant_uid="u-reg")
+
+
+@pytest.fixture
+def image(repo, case):
+    return repo.add_image(
+        case_id=case.case_id,
+        rel_path=f"{case.case_id}/img1/original.dcm",
+        fmt="dicom",
+        size_bytes=1234,
+        sha256=SHA,
+        uploader_uid="u-reg",
+    )
+
+
+# ---------------------------------------------------------------- 인터페이스
+
+
+def test_구현이_Repo의_모든_메서드를_가진다(repo):
+    assert isinstance(repo, Repo)
+
+
+# ---------------------------------------------------------------- users
+
+
+def test_put_user_새로_만들고_다시_읽는다(repo):
+    saved = repo.put_user("u1", "a@x.com", "reviewer")
+    assert saved.uid == "u1" and saved.email == "a@x.com" and saved.role == "reviewer"
+    assert saved.created_at.tzinfo is not None  # UTC, 시간대 정보 있음
+    assert saved.created_at.utcoffset() == timezone.utc.utcoffset(None)
+    assert repo.get_user("u1") == saved
+
+
+def test_put_user_두번째는_고치기이고_created_at은_유지된다(repo):
+    first = repo.put_user("u1", "a@x.com", "uploader")
+    tick()
+    second = repo.put_user("u1", "b@x.com", "admin")
+    assert second.email == "b@x.com" and second.role == "admin"
+    assert second.created_at == first.created_at
+    assert len(repo.list_users()) == 1
+
+
+def test_없는_사용자는_None(repo):
+    assert repo.get_user("nobody") is None
+
+
+def test_알_수_없는_역할은_거부(repo):
+    with pytest.raises(InvalidValueError):
+        repo.put_user("u1", "a@x.com", "superuser")
+    assert repo.get_user("u1") is None  # 저장되지 않았다
+
+
+@pytest.mark.parametrize("uid,email", [("", "a@x.com"), ("u1", ""), ("  ", "a@x.com")])
+def test_빈_uid_email은_거부(repo, uid, email):
+    with pytest.raises(InvalidValueError):
+        repo.put_user(uid, email, "admin")
+
+
+def test_list_users는_email_오름차순이고_limit을_지킨다(repo):
+    repo.put_user("u1", "c@x.com", "admin")
+    repo.put_user("u2", "a@x.com", "admin")
+    repo.put_user("u3", "b@x.com", "admin")
+    assert [u.email for u in repo.list_users()] == ["a@x.com", "b@x.com", "c@x.com"]
+    assert [u.email for u in repo.list_users(limit=2)] == ["a@x.com", "b@x.com"]
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+def test_limit이_잘못되면_거부(repo, limit):
+    with pytest.raises(InvalidValueError):
+        repo.list_users(limit=limit)
+
+
+# ---------------------------------------------------------------- cases
+
+
+def test_create_case는_접수_상태이고_담당자는_없다(repo):
+    c = repo.create_case(exam_type="chest_xray", registrant_uid="u-reg")
+    assert c.case_id
+    assert c.status == STATUS_RECEIVED
+    assert c.assignee_uid is None
+    assert c.registrant_uid == "u-reg"
+    assert c.created_at == c.updated_at
+    assert repo.get_case(c.case_id) == c
+
+
+def test_case_id는_서로_다르다(repo):
+    ids = {repo.create_case(exam_type="t", registrant_uid="u").case_id for _ in range(20)}
+    assert len(ids) == 20
+
+
+def test_create_case는_history에_등록_한줄을_남긴다(repo):
+    c = repo.create_case(exam_type="t", registrant_uid="u-reg")
+    (h,) = repo.list_history(c.case_id)
+    assert (h.event, h.from_status, h.to_status, h.actor_uid) == ("register", None, STATUS_RECEIVED, "u-reg")
+
+
+def test_create_case_actor를_따로_줄_수_있다(repo):
+    # 관리자가 등록자 대신 등록하는 경우
+    c = repo.create_case(exam_type="t", registrant_uid="u-reg", actor_uid="u-admin")
+    assert repo.list_history(c.case_id)[0].actor_uid == "u-admin"
+    assert c.registrant_uid == "u-reg"
+
+
+@pytest.mark.parametrize("exam_type,reg", [("", "u"), ("t", ""), (" ", "u")])
+def test_create_case_빈_값은_거부(repo, exam_type, reg):
+    with pytest.raises(InvalidValueError):
+        repo.create_case(exam_type=exam_type, registrant_uid=reg)
+    assert repo.list_cases() == []
+
+
+def test_없는_케이스는_None(repo):
+    assert repo.get_case("nope") is None
+
+
+def test_list_cases는_최신이_먼저(repo):
+    a = repo.create_case(exam_type="t", registrant_uid="u")
+    tick()
+    b = repo.create_case(exam_type="t", registrant_uid="u")
+    tick()
+    c = repo.create_case(exam_type="t", registrant_uid="u")
+    assert [x.case_id for x in repo.list_cases()] == [c.case_id, b.case_id, a.case_id]
+    assert [x.case_id for x in repo.list_cases(limit=2)] == [c.case_id, b.case_id]
+
+
+def test_list_cases_조건은_모두_만족해야_한다(repo):
+    c1 = repo.create_case(exam_type="t", registrant_uid="r1")
+    c2 = repo.create_case(exam_type="t", registrant_uid="r1")
+    c3 = repo.create_case(exam_type="t", registrant_uid="r2")
+    repo.change_status(c1.case_id, to_status=STATUS_ASSIGNED, actor_uid="adm", event="assign", assignee_uid="rv1")
+    repo.change_status(c3.case_id, to_status=STATUS_ASSIGNED, actor_uid="adm", event="assign", assignee_uid="rv1")
+
+    ids = lambda **kw: {c.case_id for c in repo.list_cases(**kw)}  # noqa: E731
+    assert ids(registrant_uid="r1") == {c1.case_id, c2.case_id}
+    assert ids(assignee_uid="rv1") == {c1.case_id, c3.case_id}
+    assert ids(status=STATUS_RECEIVED) == {c2.case_id}
+    assert ids(status=STATUS_ASSIGNED, registrant_uid="r1") == {c1.case_id}
+    assert ids(status=STATUS_ASSIGNED, assignee_uid="rv1", registrant_uid="r2") == {c3.case_id}
+    assert ids(assignee_uid="nobody") == set()
+
+
+def test_list_cases_알_수_없는_status는_거부(repo):
+    with pytest.raises(InvalidValueError):
+        repo.list_cases(status="접수")  # 저장 값은 영어다
+
+
+# ---------------------------------------------------------------- change_status
+
+
+def test_change_status는_상태와_담당자를_바꾸고_history를_남긴다(repo, case):
+    tick()
+    out = repo.change_status(
+        case.case_id, to_status=STATUS_ASSIGNED, actor_uid="u-admin", event="assign", assignee_uid="u-rev"
+    )
+    assert out.status == STATUS_ASSIGNED and out.assignee_uid == "u-rev"
+    assert out.updated_at > case.updated_at
+    assert out.created_at == case.created_at
+    assert repo.get_case(case.case_id) == out
+
+    reg, chg = repo.list_history(case.case_id)
+    assert (chg.event, chg.from_status, chg.to_status, chg.actor_uid) == (
+        "assign",
+        STATUS_RECEIVED,
+        STATUS_ASSIGNED,
+        "u-admin",
+    )
+    assert reg.event == "register"
+
+
+def test_assignee를_안주면_담당자는_그대로(repo, case):
+    repo.change_status(case.case_id, to_status=STATUS_ASSIGNED, actor_uid="a", event="assign", assignee_uid="rv")
+    out = repo.change_status(case.case_id, to_status=STATUS_IN_REVIEW, actor_uid="rv", event="start_review")
+    assert out.assignee_uid == "rv"
+
+
+def test_reason이_history에_남는다(repo, case):
+    repo.change_status(case.case_id, to_status=STATUS_IN_REVIEW, actor_uid="rv", event="x", reason="사유 있음")
+    assert repo.list_history(case.case_id)[-1].reason == "사유 있음"
+    assert repo.list_history(case.case_id)[0].reason is None
+
+
+def test_없는_케이스의_상태변경은_NotFound(repo):
+    with pytest.raises(NotFoundError):
+        repo.change_status("nope", to_status=STATUS_ASSIGNED, actor_uid="a", event="e")
+
+
+def test_알_수_없는_상태는_거부하고_아무것도_바꾸지_않는다(repo, case):
+    with pytest.raises(InvalidValueError):
+        repo.change_status(case.case_id, to_status="보완 필요", actor_uid="a", event="e")
+    assert repo.get_case(case.case_id) == case
+    assert len(repo.list_history(case.case_id)) == 1
+
+
+@pytest.mark.parametrize("field", ["actor_uid", "event"])
+def test_빈_actor_event는_거부하고_아무것도_바꾸지_않는다(repo, case, field):
+    kwargs = {"to_status": STATUS_ASSIGNED, "actor_uid": "a", "event": "e", field: ""}
+    with pytest.raises(InvalidValueError):
+        repo.change_status(case.case_id, **kwargs)
+    assert repo.get_case(case.case_id) == case
+    assert len(repo.list_history(case.case_id)) == 1
+
+
+def test_빈_reason은_거부(repo, case):
+    with pytest.raises(InvalidValueError):
+        repo.change_status(case.case_id, to_status=STATUS_IN_REVIEW, actor_uid="a", event="e", reason="  ")
+
+
+def test_expected_status가_맞으면_통과(repo, case):
+    out = repo.change_status(
+        case.case_id, to_status=STATUS_ASSIGNED, actor_uid="a", event="e", expected_status=STATUS_RECEIVED
+    )
+    assert out.status == STATUS_ASSIGNED
+
+
+def test_expected_status가_다르면_Conflict이고_바뀌지_않는다(repo, case):
+    with pytest.raises(ConflictError):
+        repo.change_status(
+            case.case_id, to_status=STATUS_IN_REVIEW, actor_uid="a", event="e", expected_status=STATUS_ASSIGNED
+        )
+    assert repo.get_case(case.case_id) == case
+    assert len(repo.list_history(case.case_id)) == 1
+
+
+def test_같은_기대_상태로_두_번_배정하면_두번째는_Conflict(repo, case):
+    # 두 사람이 "접수 상태일 때만" 배정하려는 상황. (진짜 동시 실행 검사는 아니고, 순서대로 호출해 규칙만 확인한다.)
+    repo.change_status(
+        case.case_id, to_status=STATUS_ASSIGNED, actor_uid="a1", event="assign", assignee_uid="rv1",
+        expected_status=STATUS_RECEIVED,
+    )
+    with pytest.raises(ConflictError):
+        repo.change_status(
+            case.case_id, to_status=STATUS_ASSIGNED, actor_uid="a2", event="assign", assignee_uid="rv2",
+            expected_status=STATUS_RECEIVED,
+        )
+    assert repo.get_case(case.case_id).assignee_uid == "rv1"
+
+
+def test_history는_케이스별로_따로_쌓인다(repo):
+    a = repo.create_case(exam_type="t", registrant_uid="u")
+    b = repo.create_case(exam_type="t", registrant_uid="u")
+    repo.change_status(a.case_id, to_status=STATUS_ASSIGNED, actor_uid="x", event="assign")
+    assert len(repo.list_history(a.case_id)) == 2
+    assert len(repo.list_history(b.case_id)) == 1
+    assert repo.list_history("nope") == []
+
+
+def test_history는_시간_순서(repo, case):
+    tick()
+    repo.change_status(case.case_id, to_status=STATUS_ASSIGNED, actor_uid="x", event="assign")
+    tick()
+    repo.change_status(case.case_id, to_status=STATUS_IN_REVIEW, actor_uid="x", event="start_review")
+    assert [h.event for h in repo.list_history(case.case_id)] == ["register", "assign", "start_review"]
+
+
+# ---------------------------------------------------------------- images
+
+
+def test_add_image(repo, case):
+    img = repo.add_image(
+        case_id=case.case_id,
+        rel_path=f"{case.case_id}/i1/original.dcm",
+        fmt="dicom",
+        size_bytes=0,
+        sha256=SHA,
+        uploader_uid="u",
+    )
+    assert img.image_id and img.case_id == case.case_id
+    assert img.size_bytes == 0
+    assert repo.get_image(img.image_id) == img
+
+
+def test_없는_케이스에_영상을_못_붙인다(repo):
+    with pytest.raises(NotFoundError):
+        repo.add_image(case_id="nope", rel_path="a/b.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u")
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    ["", "/etc/passwd", "../x.dcm", "a/../../x.dcm", "a//b.dcm", "./a.dcm", "a/./b.dcm", "C:/x.dcm", "a\\b.dcm", "a/b/"],
+)
+def test_위험한_경로는_거부(repo, case, bad_path):
+    with pytest.raises(InvalidValueError):
+        repo.add_image(
+            case_id=case.case_id, rel_path=bad_path, fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u"
+        )
+    assert repo.list_images(case.case_id) == []
+
+
+@pytest.mark.parametrize("sha", ["", "abc", "A" * 64, "g" * 64, "a" * 63, "a" * 65])
+def test_sha256_형식이_틀리면_거부(repo, case, sha):
+    with pytest.raises(InvalidValueError):
+        repo.add_image(case_id=case.case_id, rel_path="a/b.dcm", fmt="dicom", size_bytes=1, sha256=sha, uploader_uid="u")
+
+
+@pytest.mark.parametrize("size", [-1, 1.5, "10", True, None])
+def test_크기가_잘못되면_거부(repo, case, size):
+    with pytest.raises(InvalidValueError):
+        repo.add_image(case_id=case.case_id, rel_path="a/b.dcm", fmt="dicom", size_bytes=size, sha256=SHA, uploader_uid="u")
+
+
+def test_list_images는_먼저_올린_것이_먼저이고_케이스별이다(repo, case):
+    other = repo.create_case(exam_type="t", registrant_uid="u")
+    ids = []
+    for n in range(3):
+        tick()
+        ids.append(
+            repo.add_image(
+                case_id=case.case_id, rel_path=f"c/{n}.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u"
+            ).image_id
+        )
+    repo.add_image(case_id=other.case_id, rel_path="o/0.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u")
+    assert [i.image_id for i in repo.list_images(case.case_id)] == ids
+    assert len(repo.list_images(other.case_id)) == 1
+    assert repo.list_images("nope") == []
+
+
+def test_없는_영상은_None(repo):
+    assert repo.get_image("nope") is None
+
+
+# ---------------------------------------------------------------- annotations
+
+
+def _box(repo, image, **over):
+    args = dict(image_id=image.image_id, x=10, y=20, width=30, height=40, label="opacity", author_uid="u")
+    args.update(over)
+    return repo.add_annotation(**args)
+
+
+def test_add_annotation은_원본_픽셀_좌표를_그대로_저장한다(repo, image):
+    a = _box(repo, image, x=100.5, y=200.25, width=64, height=32.5)
+    got = repo.get_annotation(a.annotation_id)
+    assert (got.x, got.y, got.width, got.height) == (100.5, 200.25, 64.0, 32.5)
+    assert got.created_at == got.updated_at
+    assert got.author_uid == "u" and got.label == "opacity"
+
+
+def test_x_y_width_height_순서가_바뀌지_않는다(repo, image):
+    # 정사각형이 아닌 값으로, 필드가 뒤바뀌는 실수를 잡는다.
+    a = _box(repo, image, x=1, y=2, width=3, height=4)
+    got = repo.get_annotation(a.annotation_id)
+    assert [got.x, got.y, got.width, got.height] == [1, 2, 3, 4]
+
+
+def test_없는_영상에_박스를_못_붙인다(repo):
+    with pytest.raises(NotFoundError):
+        repo.add_annotation(image_id="nope", x=0, y=0, width=1, height=1, label="l", author_uid="u")
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        dict(x=-1),
+        dict(y=-0.1),
+        dict(width=0),
+        dict(height=0),
+        dict(width=-5),
+        dict(x=float("nan")),
+        dict(width=float("inf")),
+        dict(x="10"),
+        dict(x=True),
+        dict(label=""),
+        dict(author_uid=""),
+    ],
+)
+def test_잘못된_박스는_거부하고_저장하지_않는다(repo, image, kw):
+    with pytest.raises(InvalidValueError):
+        _box(repo, image, **kw)
+    assert repo.list_annotations(image.image_id) == []
+
+
+def test_x_y가_0인_박스는_허용(repo, image):
+    a = _box(repo, image, x=0, y=0)
+    assert (a.x, a.y) == (0.0, 0.0)
+
+
+def test_update_annotation은_넘긴_항목만_바꾸고_updated_at을_갱신한다(repo, image):
+    a = _box(repo, image)
+    tick()
+    b = repo.update_annotation(a.annotation_id, x=11, label="nodule")
+    assert (b.x, b.y, b.width, b.height, b.label) == (11, 20, 30, 40, "nodule")
+    assert b.created_at == a.created_at and b.updated_at > a.updated_at
+    assert b.author_uid == a.author_uid
+    assert repo.get_annotation(a.annotation_id) == b
+
+
+def test_update_annotation은_바뀐_값으로_다시_검사한다(repo, image):
+    a = _box(repo, image)
+    with pytest.raises(InvalidValueError):
+        repo.update_annotation(a.annotation_id, width=0)
+    with pytest.raises(InvalidValueError):
+        repo.update_annotation(a.annotation_id, label="")
+    assert repo.get_annotation(a.annotation_id) == a  # 그대로
+
+
+def test_없는_박스의_수정과_삭제는_NotFound(repo):
+    with pytest.raises(NotFoundError):
+        repo.update_annotation("nope", x=1)
+    with pytest.raises(NotFoundError):
+        repo.delete_annotation("nope")
+
+
+def test_delete_annotation(repo, image):
+    a = _box(repo, image)
+    b = _box(repo, image, x=1)
+    repo.delete_annotation(a.annotation_id)
+    assert repo.get_annotation(a.annotation_id) is None
+    assert [x.annotation_id for x in repo.list_annotations(image.image_id)] == [b.annotation_id]
+    with pytest.raises(NotFoundError):  # 두 번 지우면 없는 것
+        repo.delete_annotation(a.annotation_id)
+
+
+def test_list_annotations는_만든_순서이고_영상별이다(repo, case, image):
+    other = repo.add_image(case_id=case.case_id, rel_path="c/2.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u")
+    ids = []
+    for n in range(3):
+        tick()
+        ids.append(_box(repo, image, x=n).annotation_id)
+    _box(repo, other)
+    assert [a.annotation_id for a in repo.list_annotations(image.image_id)] == ids
+    assert len(repo.list_annotations(other.image_id)) == 1
+    assert repo.list_annotations("nope") == []
+
+
+# ---------------------------------------------------------------- runs
+
+
+def _run(repo, image, **over):
+    args = dict(
+        image_id=image.image_id,
+        algorithm="median",
+        version="1",
+        params={"k": 3},
+        roi={"x": 1, "y": 2, "width": 3, "height": 4},
+        result_path=f"{image.case_id}/{image.image_id}/results/k1.png",
+        features={"mean": 1.5, "std": 0.25},
+        run_key="k1",
+        actor_uid="u",
+    )
+    args.update(over)
+    return repo.add_run(**args)
+
+
+def test_add_run을_그대로_다시_읽는다(repo, image):
+    r = _run(repo, image)
+    got = repo.get_run(r.run_id)
+    assert got == r
+    assert got.params == {"k": 3} and got.features == {"mean": 1.5, "std": 0.25}
+    assert got.roi == {"x": 1, "y": 2, "width": 3, "height": 4}
+
+
+def test_roi가_None이어도_된다(repo, image):
+    assert repo.get_run(_run(repo, image, roi=None).run_id).roi is None
+
+
+def test_없는_영상에_실행기록을_못_남긴다(repo):
+    with pytest.raises(NotFoundError):
+        repo.add_run(
+            image_id="nope", algorithm="a", version="1", params={}, roi=None, result_path="a/b.png",
+            features={}, run_key="k", actor_uid="u",
+        )
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        dict(algorithm=""),
+        dict(version=""),
+        dict(params=[1]),
+        dict(roi=[1]),
+        dict(features=None),
+        dict(result_path="../x.png"),
+        dict(result_path="/abs.png"),
+        dict(run_key=""),
+        dict(actor_uid=""),
+    ],
+)
+def test_잘못된_실행기록은_거부(repo, image, kw):
+    with pytest.raises(InvalidValueError):
+        _run(repo, image, **kw)
+    assert repo.list_runs(image.image_id) == []
+
+
+def test_find_run은_같은_키의_가장_최근_것(repo, image):
+    first = _run(repo, image, run_key="same", features={"mean": 1})
+    tick()
+    second = _run(repo, image, run_key="same", features={"mean": 2})
+    _run(repo, image, run_key="other")
+    assert repo.find_run(image.image_id, "same").run_id == second.run_id
+    assert first.run_id != second.run_id
+    assert repo.find_run(image.image_id, "missing") is None
+    assert repo.find_run("nope", "same") is None
+
+
+def test_list_runs는_최신이_먼저이고_limit을_지킨다(repo, image):
+    ids = []
+    for n in range(3):
+        tick()
+        ids.append(_run(repo, image, run_key=f"k{n}").run_id)
+    assert [r.run_id for r in repo.list_runs(image.image_id)] == ids[::-1]
+    assert [r.run_id for r in repo.list_runs(image.image_id, limit=1)] == [ids[2]]
+    assert repo.list_runs("nope") == []
+
+
+def test_없는_실행기록은_None(repo):
+    assert repo.get_run("nope") is None
+
+
+# ---------------------------------------------------------------- notes
+
+
+def test_add_note와_list_notes(repo, case):
+    ids = []
+    for body in ["첫째", "둘째", "셋째"]:
+        tick()
+        ids.append(repo.add_note(case_id=case.case_id, body=body, author_uid="u").note_id)
+    notes = repo.list_notes(case.case_id)
+    assert [n.note_id for n in notes] == ids
+    assert [n.body for n in notes] == ["첫째", "둘째", "셋째"]
+    assert repo.list_notes("nope") == []
+
+
+def test_메모는_케이스별로_따로(repo, case):
+    other = repo.create_case(exam_type="t", registrant_uid="u")
+    repo.add_note(case_id=case.case_id, body="a", author_uid="u")
+    assert repo.list_notes(other.case_id) == []
+
+
+def test_없는_케이스에_메모를_못_남긴다(repo):
+    with pytest.raises(NotFoundError):
+        repo.add_note(case_id="nope", body="x", author_uid="u")
+
+
+@pytest.mark.parametrize("body,author", [("", "u"), ("   ", "u"), ("x", "")])
+def test_빈_메모는_거부(repo, case, body, author):
+    with pytest.raises(InvalidValueError):
+        repo.add_note(case_id=case.case_id, body=body, author_uid=author)
+    assert repo.list_notes(case.case_id) == []
+
+
+def test_메모_본문은_공백을_포함해_그대로_저장된다(repo, case):
+    body = "  줄1\n줄2  "
+    n = repo.add_note(case_id=case.case_id, body=body, author_uid="u")
+    assert repo.list_notes(case.case_id)[0].body == body == n.body
+
+
+# ---------------------------------------------------------------- 격리·불변
+
+
+def test_돌려받은_레코드는_바꿀_수_없다(repo, case):
+    with pytest.raises(FrozenInstanceError):
+        case.status = "completed"  # type: ignore[misc]
+
+
+def test_돌려받은_dict를_바꿔도_저장된_값은_그대로(repo, image):
+    r = _run(repo, image)
+    r.params["k"] = 999
+    r.features["mean"] = -1
+    r.roi["x"] = 999
+    again = repo.get_run(r.run_id)
+    assert again.params == {"k": 3} and again.features == {"mean": 1.5, "std": 0.25} and again.roi["x"] == 1
+    again.params["extra"] = 1
+    assert "extra" not in repo.get_run(r.run_id).params
+
+
+def test_넘겨준_dict를_나중에_바꿔도_저장된_값은_그대로(repo, image):
+    params = {"k": 3}
+    r = _run(repo, image, params=params)
+    params["k"] = 0
+    assert repo.get_run(r.run_id).params == {"k": 3}
+
