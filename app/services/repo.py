@@ -1,0 +1,398 @@
+"""데이터 접근 계층(Repo)의 약속: 레코드, 예외, 검증, 인터페이스.
+
+서비스 함수와 화면은 Firestore를 직접 만지지 않고 이 파일의 `Repo`만 사용한다.
+구현은 둘이다.
+
+    FirestoreRepo   실제 서비스용 (T04 PR 2, app/services/firestore_repo.py)
+    InMemoryRepo    pytest 전용 가짜 (tests/fakes/memory_repo.py)
+
+이 파일은 `firebase_admin`, `streamlit`을 import하지 않는다. 그래서 키 없이도
+(예: GitHub Actions의 pytest) import할 수 있다.
+
+## Repo가 하는 일 / 하지 않는 일
+
+- 한다: 저장, 조회, ID·시각 생성, 값의 형식 검사, 부모 문서 존재 확인.
+- 하지 않는다: 권한 검사(`can`/`require`)와 상태 전이표 검사. 그것은 서비스 계층(T05 등)의 일이다.
+  `change_status`도 "표에 있는 전이인가"는 보지 않는다. 다만 상태 값이 알려진 값인지,
+  `expected_status`가 맞는지는 본다.
+
+## 공통 규칙 (모든 구현이 같아야 한다. tests/test_repo_contract.py가 확인한다)
+
+- ID(`case_id` 등)는 Repo가 만든다. 호출하는 쪽이 정하지 않는다.
+- `created_at`/`updated_at`은 Repo가 UTC(시간대 정보 있는 datetime)로 채운다.
+- `get_*`는 없으면 `None`을 돌려준다. 수정·삭제처럼 대상이 꼭 있어야 하는 호출과,
+  부모가 있어야 하는 `add_*`(없는 case_id에 영상 추가 등)는 `NotFoundError`를 낸다.
+- 돌려받은 레코드를 바꿔도(특히 dict 필드) 저장된 값은 바뀌지 않는다.
+- 목록 정렬은 메서드마다 아래에 적었다. 같은 시각이면 먼저 만든 쪽이 앞/뒤에 온다는 것까지는 보장하지 않는다.
+- 좌표(`x`,`y`,`width`,`height`)는 **원본 영상의 픽셀 좌표**다(design.md 3절).
+- 파일 경로(`rel_path`, `result_path`)는 저장 루트 기준 **상대 경로**만 허용한다(design.md 4절).
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Protocol, runtime_checkable
+
+# ---------------------------------------------------------------- 허용 값
+
+# 저장되는 값은 영어, 화면에는 한국어로 보여 준다(화면 쪽에서 변환).
+ROLES = ("admin", "reviewer", "uploader")  # 관리자, 검토자, 등록자
+
+# design.md 5절 상태: 접수, 배정, 검토 중, 보완 필요, 완료
+STATUS_RECEIVED = "received"
+STATUS_ASSIGNED = "assigned"
+STATUS_IN_REVIEW = "in_review"
+STATUS_NEEDS_REVISION = "needs_revision"
+STATUS_COMPLETED = "completed"
+STATUSES = (
+    STATUS_RECEIVED,
+    STATUS_ASSIGNED,
+    STATUS_IN_REVIEW,
+    STATUS_NEEDS_REVISION,
+    STATUS_COMPLETED,
+)
+
+DEFAULT_LIST_LIMIT = 100  # 무료 요금제의 읽기 한도 때문에 목록은 항상 개수를 제한한다.
+
+
+# ---------------------------------------------------------------- 예외
+
+
+class RepoError(Exception):
+    """Repo 오류의 공통 부모."""
+
+
+class NotFoundError(RepoError):
+    """대상(또는 부모) 문서가 없다."""
+
+
+class ConflictError(RepoError):
+    """기대한 상태와 실제 상태가 달라 저장하지 않았다(다른 사람이 먼저 바꿈)."""
+
+
+class InvalidValueError(RepoError, ValueError):
+    """값의 형식이 틀렸다(빈 문자열, 알 수 없는 역할·상태, 음수 크기, 위험한 경로 등)."""
+
+
+# ---------------------------------------------------------------- 레코드
+# 읽기 전용(frozen). 바꿀 때는 Repo 메서드를 부른다.
+
+
+@dataclass(frozen=True)
+class UserRecord:
+    uid: str
+    email: str
+    role: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class CaseRecord:
+    case_id: str
+    exam_type: str  # 검사 구분
+    status: str
+    registrant_uid: str  # 등록자
+    assignee_uid: str | None  # 담당자(배정 전에는 None)
+    created_at: datetime  # 등록일
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class ImageRecord:
+    image_id: str
+    case_id: str
+    rel_path: str  # 저장 루트 기준 상대 경로
+    fmt: str  # 형식. 예: "dicom"
+    size_bytes: int
+    sha256: str
+    uploader_uid: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class AnnotationRecord:
+    annotation_id: str
+    image_id: str
+    x: float
+    y: float
+    width: float
+    height: float
+    label: str
+    author_uid: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    run_id: str
+    image_id: str
+    algorithm: str
+    version: str
+    params: dict[str, Any]
+    roi: dict[str, Any] | None
+    result_path: str  # 저장 루트 기준 상대 경로
+    features: dict[str, Any]  # 특징값(평균 등)
+    run_key: str  # 같은 영상·알고리즘·파라미터·ROI의 결과를 다시 찾기 위한 키
+    actor_uid: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class NoteRecord:
+    note_id: str
+    case_id: str
+    body: str
+    author_uid: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class HistoryRecord:
+    case_id: str
+    event: str  # 예: "assign", "start_review"
+    from_status: str | None  # 이전 상태(처음 등록이면 None)
+    to_status: str
+    actor_uid: str
+    reason: str | None
+    created_at: datetime
+
+
+# ---------------------------------------------------------------- 도구 함수 (두 구현이 같이 쓴다)
+
+
+def new_id() -> str:
+    """무작위 ID. Firestore 문서 ID로도 쓸 수 있는 영숫자 32자."""
+    return uuid.uuid4().hex
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def require_text(value: object, name: str) -> str:
+    """비어 있지 않은 문자열이어야 한다. 앞뒤 공백은 그대로 둔다(없애지 않는다)."""
+    if not isinstance(value, str) or not value.strip():
+        raise InvalidValueError(f"{name}은(는) 비어 있지 않은 문자열이어야 합니다.")
+    return value
+
+
+def require_role(role: object) -> str:
+    if role not in ROLES:
+        raise InvalidValueError(f"role은 {ROLES} 중 하나여야 합니다: {role!r}")
+    return role  # type: ignore[return-value]
+
+
+def require_status(status: object, name: str = "status") -> str:
+    if status not in STATUSES:
+        raise InvalidValueError(f"{name}는 {STATUSES} 중 하나여야 합니다: {status!r}")
+    return status  # type: ignore[return-value]
+
+
+def require_rel_path(path: object, name: str) -> str:
+    """저장 루트 기준 상대 경로만 통과시킨다. 절대 경로, `..`, 역슬래시, 드라이브 문자는 거부."""
+    text = require_text(path, name)
+    if "\\" in text or "\x00" in text:
+        raise InvalidValueError(f"{name}에 '\\' 또는 널 문자를 쓸 수 없습니다: {text!r}")
+    if text.startswith("/") or re.match(r"^[A-Za-z]:", text):
+        raise InvalidValueError(f"{name}은(는) 상대 경로여야 합니다: {text!r}")
+    parts = text.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise InvalidValueError(f"{name}에 빈 구간, '.', '..'을 쓸 수 없습니다: {text!r}")
+    return text
+
+
+def require_sha256(value: object) -> str:
+    if not isinstance(value, str) or not _SHA256_RE.match(value):
+        raise InvalidValueError("sha256은 소문자 16진수 64자여야 합니다.")
+    return value
+
+
+def require_size(value: object) -> int:
+    # bool은 int의 하위 타입이라 따로 거른다.
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise InvalidValueError("size_bytes는 0 이상의 정수여야 합니다.")
+    return value
+
+
+def require_box(x: object, y: object, width: object, height: object) -> tuple[float, float, float, float]:
+    """박스: x,y는 0 이상, width,height는 0보다 커야 한다. 숫자(NaN/무한대 제외)만 허용."""
+    values = []
+    for name, v in (("x", x), ("y", y), ("width", width), ("height", height)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+            raise InvalidValueError(f"{name}은(는) 유한한 숫자여야 합니다: {v!r}")
+        values.append(float(v))
+    bx, by, bw, bh = values
+    if bx < 0 or by < 0:
+        raise InvalidValueError("x, y는 0 이상이어야 합니다.")
+    if bw <= 0 or bh <= 0:
+        raise InvalidValueError("width, height는 0보다 커야 합니다.")
+    return bx, by, bw, bh
+
+
+def require_limit(limit: object) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise InvalidValueError("limit은 1 이상의 정수여야 합니다.")
+    return limit
+
+
+# ---------------------------------------------------------------- 인터페이스
+
+
+@runtime_checkable
+class Repo(Protocol):
+    """서비스 계층이 기대하는 저장소. 모든 구현이 같은 행동을 해야 한다."""
+
+    # ---- users
+
+    def put_user(self, uid: str, email: str, role: str) -> UserRecord:
+        """없으면 만들고, 있으면 email·role을 바꾼다(created_at은 유지). 로그인 직후 호출해도 안전하다."""
+        ...
+
+    def get_user(self, uid: str) -> UserRecord | None: ...
+
+    def list_users(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[UserRecord]:
+        """email 오름차순."""
+        ...
+
+    # ---- cases
+
+    def create_case(self, *, exam_type: str, registrant_uid: str, actor_uid: str | None = None) -> CaseRecord:
+        """status=received, assignee_uid=None으로 만들고 history에 '등록' 한 줄을 남긴다.
+
+        `actor_uid`를 생략하면 registrant_uid가 실행자로 기록된다.
+        """
+        ...
+
+    def get_case(self, case_id: str) -> CaseRecord | None: ...
+
+    def list_cases(
+        self,
+        *,
+        status: str | None = None,
+        assignee_uid: str | None = None,
+        registrant_uid: str | None = None,
+        limit: int = DEFAULT_LIST_LIMIT,
+    ) -> list[CaseRecord]:
+        """주어진 조건을 모두 만족하는 케이스. created_at 내림차순(최신이 먼저)."""
+        ...
+
+    def change_status(
+        self,
+        case_id: str,
+        *,
+        to_status: str,
+        actor_uid: str,
+        event: str,
+        reason: str | None = None,
+        assignee_uid: str | None = None,
+        expected_status: str | None = None,
+    ) -> CaseRecord:
+        """상태를 바꾸고 history에 한 줄 남긴다(둘은 함께 성공하거나 함께 실패한다).
+
+        - `expected_status`가 주어졌는데 현재 상태와 다르면 `ConflictError`(저장 안 함).
+        - `assignee_uid`가 주어지면 담당자도 같이 바꾼다. None이면 담당자는 그대로.
+        - 상태는 이 메서드로만 바뀐다. 전이표 검사는 호출하는 서비스가 한다.
+        """
+        ...
+
+    # ---- images
+
+    def add_image(
+        self,
+        *,
+        case_id: str,
+        rel_path: str,
+        fmt: str,
+        size_bytes: int,
+        sha256: str,
+        uploader_uid: str,
+    ) -> ImageRecord: ...
+
+    def get_image(self, image_id: str) -> ImageRecord | None: ...
+
+    def list_images(self, case_id: str) -> list[ImageRecord]:
+        """created_at 오름차순(먼저 올린 것이 먼저)."""
+        ...
+
+    # ---- annotations
+
+    def add_annotation(
+        self,
+        *,
+        image_id: str,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        label: str,
+        author_uid: str,
+    ) -> AnnotationRecord: ...
+
+    def get_annotation(self, annotation_id: str) -> AnnotationRecord | None: ...
+
+    def update_annotation(
+        self,
+        annotation_id: str,
+        *,
+        x: float | None = None,
+        y: float | None = None,
+        width: float | None = None,
+        height: float | None = None,
+        label: str | None = None,
+    ) -> AnnotationRecord:
+        """None인 항목은 그대로 둔다. 바뀐 값으로 박스를 다시 검사하고 updated_at을 갱신한다."""
+        ...
+
+    def delete_annotation(self, annotation_id: str) -> None: ...
+
+    def list_annotations(self, image_id: str) -> list[AnnotationRecord]:
+        """created_at 오름차순."""
+        ...
+
+    # ---- runs (처리 실행 기록)
+
+    def add_run(
+        self,
+        *,
+        image_id: str,
+        algorithm: str,
+        version: str,
+        params: dict[str, Any],
+        roi: dict[str, Any] | None,
+        result_path: str,
+        features: dict[str, Any],
+        run_key: str,
+        actor_uid: str,
+    ) -> RunRecord: ...
+
+    def get_run(self, run_id: str) -> RunRecord | None: ...
+
+    def find_run(self, image_id: str, run_key: str) -> RunRecord | None:
+        """같은 영상·run_key의 기록 중 가장 최근 것. 없으면 None."""
+        ...
+
+    def list_runs(self, image_id: str, *, limit: int = DEFAULT_LIST_LIMIT) -> list[RunRecord]:
+        """created_at 내림차순(최신이 먼저)."""
+        ...
+
+    # ---- notes
+
+    def add_note(self, *, case_id: str, body: str, author_uid: str) -> NoteRecord: ...
+
+    def list_notes(self, case_id: str) -> list[NoteRecord]:
+        """created_at 오름차순."""
+        ...
+
+    # ---- history
+
+    def list_history(self, case_id: str) -> list[HistoryRecord]:
+        """created_at 오름차순. 기록은 추가만 되고 고치거나 지우는 메서드는 없다."""
+        ...
+
