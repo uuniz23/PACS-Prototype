@@ -1,0 +1,395 @@
+"""메모리에 저장하는 가짜 Repo. pytest 전용이다.
+
+Firebase 키가 없는 환경(GitHub Actions)에서 서비스 로직을 테스트하려고 만든다.
+앱 실행에는 쓰지 않는다. 키가 없으면 앱은 안내문을 띄우고 멈춘다(가짜로 대신 돌지 않는다).
+
+진짜 구현(FirestoreRepo)과 같은 행동을 하는지는 tests/test_repo_contract.py가
+두 구현에 같은 테스트를 돌려서 확인한다.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+from datetime import datetime
+from typing import Any, Callable, TypeVar
+
+from app.services.repo import (
+    DEFAULT_LIST_LIMIT,
+    AnnotationRecord,
+    CaseRecord,
+    ConflictError,
+    HistoryRecord,
+    ImageRecord,
+    InvalidValueError,
+    NoteRecord,
+    NotFoundError,
+    RunRecord,
+    STATUS_RECEIVED,
+    UserRecord,
+    new_id,
+    require_box,
+    require_limit,
+    require_rel_path,
+    require_role,
+    require_sha256,
+    require_size,
+    require_status,
+    require_text,
+    utcnow,
+)
+
+T = TypeVar("T")
+
+
+class InMemoryRepo:
+    """`Repo`를 만족하는 메모리 구현. 한 인스턴스가 하나의 빈 데이터베이스다."""
+
+    def __init__(self, clock: Callable[[], datetime] = utcnow):
+        self._clock = clock
+        self._seq = 0  # 만든 순서. 시각이 같을 때 순서를 정하는 데 쓴다.
+        self._users: dict[str, UserRecord] = {}
+        self._cases: dict[str, CaseRecord] = {}
+        self._images: dict[str, ImageRecord] = {}
+        self._annotations: dict[str, AnnotationRecord] = {}
+        self._runs: dict[str, RunRecord] = {}
+        self._notes: dict[str, NoteRecord] = {}
+        self._history: list[HistoryRecord] = []
+        self._order: dict[str, int] = {}  # id -> 만든 순서
+
+    # ------------------------------------------------------------ 내부 도구
+
+    def _stamp(self, key: str) -> None:
+        self._seq += 1
+        self._order[key] = self._seq
+
+    @staticmethod
+    def _out(record: T) -> T:
+        # dict 필드까지 복사해서 돌려준다: 받은 쪽이 바꿔도 저장된 값은 그대로.
+        return copy.deepcopy(record)
+
+    def _sorted(self, records, key_id, *, newest_first: bool, limit: int | None = None):
+        out = sorted(records, key=lambda r: (r.created_at, self._order[key_id(r)]), reverse=newest_first)
+        return [self._out(r) for r in (out if limit is None else out[:limit])]
+
+    def _need_case(self, case_id: str) -> CaseRecord:
+        case = self._cases.get(case_id)
+        if case is None:
+            raise NotFoundError(f"case_id를 찾을 수 없습니다: {case_id!r}")
+        return case
+
+    def _need_image(self, image_id: str) -> ImageRecord:
+        image = self._images.get(image_id)
+        if image is None:
+            raise NotFoundError(f"image_id를 찾을 수 없습니다: {image_id!r}")
+        return image
+
+    def _log(self, case_id, event, from_status, to_status, actor_uid, reason, now) -> None:
+        self._history.append(
+            HistoryRecord(
+                case_id=case_id,
+                event=event,
+                from_status=from_status,
+                to_status=to_status,
+                actor_uid=actor_uid,
+                reason=reason,
+                created_at=now,
+            )
+        )
+        self._stamp(f"history:{len(self._history) - 1}")
+
+    # ------------------------------------------------------------ users
+
+    def put_user(self, uid: str, email: str, role: str) -> UserRecord:
+        require_text(uid, "uid")
+        require_text(email, "email")
+        require_role(role)
+        old = self._users.get(uid)
+        record = UserRecord(uid=uid, email=email, role=role, created_at=old.created_at if old else self._clock())
+        self._users[uid] = record
+        if old is None:
+            self._stamp(uid)
+        return self._out(record)
+
+    def get_user(self, uid: str) -> UserRecord | None:
+        record = self._users.get(uid)
+        return self._out(record) if record else None
+
+    def list_users(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[UserRecord]:
+        require_limit(limit)
+        return [self._out(u) for u in sorted(self._users.values(), key=lambda u: (u.email, u.uid))[:limit]]
+
+    # ------------------------------------------------------------ cases
+
+    def create_case(self, *, exam_type: str, registrant_uid: str, actor_uid: str | None = None) -> CaseRecord:
+        require_text(exam_type, "exam_type")
+        require_text(registrant_uid, "registrant_uid")
+        if actor_uid is not None:
+            require_text(actor_uid, "actor_uid")
+        now = self._clock()
+        case = CaseRecord(
+            case_id=new_id(),
+            exam_type=exam_type,
+            status=STATUS_RECEIVED,
+            registrant_uid=registrant_uid,
+            assignee_uid=None,
+            created_at=now,
+            updated_at=now,
+        )
+        self._cases[case.case_id] = case
+        self._stamp(case.case_id)
+        self._log(case.case_id, "register", None, STATUS_RECEIVED, actor_uid or registrant_uid, None, now)
+        return self._out(case)
+
+    def get_case(self, case_id: str) -> CaseRecord | None:
+        record = self._cases.get(case_id)
+        return self._out(record) if record else None
+
+    def list_cases(
+        self,
+        *,
+        status: str | None = None,
+        assignee_uid: str | None = None,
+        registrant_uid: str | None = None,
+        limit: int = DEFAULT_LIST_LIMIT,
+    ) -> list[CaseRecord]:
+        require_limit(limit)
+        if status is not None:
+            require_status(status)
+        hits = [
+            c
+            for c in self._cases.values()
+            if (status is None or c.status == status)
+            and (assignee_uid is None or c.assignee_uid == assignee_uid)
+            and (registrant_uid is None or c.registrant_uid == registrant_uid)
+        ]
+        return self._sorted(hits, lambda c: c.case_id, newest_first=True, limit=limit)
+
+    def change_status(
+        self,
+        case_id: str,
+        *,
+        to_status: str,
+        actor_uid: str,
+        event: str,
+        reason: str | None = None,
+        assignee_uid: str | None = None,
+        expected_status: str | None = None,
+    ) -> CaseRecord:
+        # 먼저 모두 검사하고, 통과한 뒤에만 저장한다(중간에 실패해도 반쪽 저장이 없게).
+        require_status(to_status, "to_status")
+        require_text(actor_uid, "actor_uid")
+        require_text(event, "event")
+        if reason is not None:
+            require_text(reason, "reason")
+        if assignee_uid is not None:
+            require_text(assignee_uid, "assignee_uid")
+        if expected_status is not None:
+            require_status(expected_status, "expected_status")
+        case = self._need_case(case_id)
+        if expected_status is not None and case.status != expected_status:
+            raise ConflictError(f"현재 상태가 {case.status!r}이어서 {expected_status!r} 기대와 다릅니다.")
+        now = self._clock()
+        updated = dataclasses.replace(
+            case,
+            status=to_status,
+            assignee_uid=assignee_uid if assignee_uid is not None else case.assignee_uid,
+            updated_at=now,
+        )
+        self._cases[case_id] = updated
+        self._log(case_id, event, case.status, to_status, actor_uid, reason, now)
+        return self._out(updated)
+
+    # ------------------------------------------------------------ images
+
+    def add_image(
+        self,
+        *,
+        case_id: str,
+        rel_path: str,
+        fmt: str,
+        size_bytes: int,
+        sha256: str,
+        uploader_uid: str,
+    ) -> ImageRecord:
+        require_rel_path(rel_path, "rel_path")
+        require_text(fmt, "fmt")
+        require_size(size_bytes)
+        require_sha256(sha256)
+        require_text(uploader_uid, "uploader_uid")
+        self._need_case(case_id)
+        image = ImageRecord(
+            image_id=new_id(),
+            case_id=case_id,
+            rel_path=rel_path,
+            fmt=fmt,
+            size_bytes=size_bytes,
+            sha256=sha256,
+            uploader_uid=uploader_uid,
+            created_at=self._clock(),
+        )
+        self._images[image.image_id] = image
+        self._stamp(image.image_id)
+        return self._out(image)
+
+    def get_image(self, image_id: str) -> ImageRecord | None:
+        record = self._images.get(image_id)
+        return self._out(record) if record else None
+
+    def list_images(self, case_id: str) -> list[ImageRecord]:
+        hits = [i for i in self._images.values() if i.case_id == case_id]
+        return self._sorted(hits, lambda i: i.image_id, newest_first=False)
+
+    # ------------------------------------------------------------ annotations
+
+    def add_annotation(
+        self,
+        *,
+        image_id: str,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        label: str,
+        author_uid: str,
+    ) -> AnnotationRecord:
+        bx, by, bw, bh = require_box(x, y, width, height)
+        require_text(label, "label")
+        require_text(author_uid, "author_uid")
+        self._need_image(image_id)
+        now = self._clock()
+        ann = AnnotationRecord(
+            annotation_id=new_id(),
+            image_id=image_id,
+            x=bx,
+            y=by,
+            width=bw,
+            height=bh,
+            label=label,
+            author_uid=author_uid,
+            created_at=now,
+            updated_at=now,
+        )
+        self._annotations[ann.annotation_id] = ann
+        self._stamp(ann.annotation_id)
+        return self._out(ann)
+
+    def get_annotation(self, annotation_id: str) -> AnnotationRecord | None:
+        record = self._annotations.get(annotation_id)
+        return self._out(record) if record else None
+
+    def update_annotation(
+        self,
+        annotation_id: str,
+        *,
+        x: float | None = None,
+        y: float | None = None,
+        width: float | None = None,
+        height: float | None = None,
+        label: str | None = None,
+    ) -> AnnotationRecord:
+        old = self._annotations.get(annotation_id)
+        if old is None:
+            raise NotFoundError(f"annotation_id를 찾을 수 없습니다: {annotation_id!r}")
+        bx, by, bw, bh = require_box(
+            old.x if x is None else x,
+            old.y if y is None else y,
+            old.width if width is None else width,
+            old.height if height is None else height,
+        )
+        if label is not None:
+            require_text(label, "label")
+        updated = dataclasses.replace(
+            old, x=bx, y=by, width=bw, height=bh, label=old.label if label is None else label, updated_at=self._clock()
+        )
+        self._annotations[annotation_id] = updated
+        return self._out(updated)
+
+    def delete_annotation(self, annotation_id: str) -> None:
+        if annotation_id not in self._annotations:
+            raise NotFoundError(f"annotation_id를 찾을 수 없습니다: {annotation_id!r}")
+        del self._annotations[annotation_id]
+        self._order.pop(annotation_id, None)
+
+    def list_annotations(self, image_id: str) -> list[AnnotationRecord]:
+        hits = [a for a in self._annotations.values() if a.image_id == image_id]
+        return self._sorted(hits, lambda a: a.annotation_id, newest_first=False)
+
+    # ------------------------------------------------------------ runs
+
+    def add_run(
+        self,
+        *,
+        image_id: str,
+        algorithm: str,
+        version: str,
+        params: dict[str, Any],
+        roi: dict[str, Any] | None,
+        result_path: str,
+        features: dict[str, Any],
+        run_key: str,
+        actor_uid: str,
+    ) -> RunRecord:
+        require_text(algorithm, "algorithm")
+        require_text(version, "version")
+        if not isinstance(params, dict):
+            raise InvalidValueError("params는 dict여야 합니다.")
+        if roi is not None and not isinstance(roi, dict):
+            raise InvalidValueError("roi는 dict 또는 None이어야 합니다.")
+        require_rel_path(result_path, "result_path")
+        if not isinstance(features, dict):
+            raise InvalidValueError("features는 dict여야 합니다.")
+        require_text(run_key, "run_key")
+        require_text(actor_uid, "actor_uid")
+        self._need_image(image_id)
+        run = RunRecord(
+            run_id=new_id(),
+            image_id=image_id,
+            algorithm=algorithm,
+            version=version,
+            params=copy.deepcopy(params),
+            roi=copy.deepcopy(roi),
+            result_path=result_path,
+            features=copy.deepcopy(features),
+            run_key=run_key,
+            actor_uid=actor_uid,
+            created_at=self._clock(),
+        )
+        self._runs[run.run_id] = run
+        self._stamp(run.run_id)
+        return self._out(run)
+
+    def get_run(self, run_id: str) -> RunRecord | None:
+        record = self._runs.get(run_id)
+        return self._out(record) if record else None
+
+    def find_run(self, image_id: str, run_key: str) -> RunRecord | None:
+        hits = [r for r in self._runs.values() if r.image_id == image_id and r.run_key == run_key]
+        found = self._sorted(hits, lambda r: r.run_id, newest_first=True, limit=1)
+        return found[0] if found else None
+
+    def list_runs(self, image_id: str, *, limit: int = DEFAULT_LIST_LIMIT) -> list[RunRecord]:
+        require_limit(limit)
+        hits = [r for r in self._runs.values() if r.image_id == image_id]
+        return self._sorted(hits, lambda r: r.run_id, newest_first=True, limit=limit)
+
+    # ------------------------------------------------------------ notes
+
+    def add_note(self, *, case_id: str, body: str, author_uid: str) -> NoteRecord:
+        require_text(body, "body")
+        require_text(author_uid, "author_uid")
+        self._need_case(case_id)
+        note = NoteRecord(note_id=new_id(), case_id=case_id, body=body, author_uid=author_uid, created_at=self._clock())
+        self._notes[note.note_id] = note
+        self._stamp(note.note_id)
+        return self._out(note)
+
+    def list_notes(self, case_id: str) -> list[NoteRecord]:
+        hits = [n for n in self._notes.values() if n.case_id == case_id]
+        return self._sorted(hits, lambda n: n.note_id, newest_first=False)
+
+    # ------------------------------------------------------------ history
+
+    def list_history(self, case_id: str) -> list[HistoryRecord]:
+        # 쌓인 순서가 곧 시간 순서다.
+        return [self._out(h) for h in self._history if h.case_id == case_id]
