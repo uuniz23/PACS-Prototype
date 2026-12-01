@@ -1,8 +1,18 @@
 """Repo 계약 테스트: 모든 Repo 구현이 같은 행동을 하는지 확인한다.
 
 같은 테스트를 `repo` fixture가 주는 구현마다 한 번씩 돌린다.
-지금은 InMemoryRepo 하나다. FirestoreRepo(T04 PR 2)를 만들면 아래 `_IMPLEMENTATIONS`에
-한 줄을 더한다. 키가 없는 환경(GitHub Actions)에서는 그 줄이 건너뛰기(skip)가 되게 한다.
+
+    memory      InMemoryRepo (항상)
+    fake        FirestoreRepo + 가짜 Firestore 클라이언트 (항상, 키 필요 없음)
+    firestore   FirestoreRepo + 진짜 Firestore (RUN_FIRESTORE_TESTS=1 일 때만)
+
+진짜 Firestore 테스트는 기본으로 건너뛴다. 돌리려면 `.streamlit/secrets.toml`에 키가 있는 PC에서
+
+    RUN_FIRESTORE_TESTS=1 python -m pytest tests/test_repo_contract.py        (macOS/Linux/Git Bash)
+    $env:RUN_FIRESTORE_TESTS=1; python -m pytest tests/test_repo_contract.py  (PowerShell)
+
+테스트는 `test_<무작위>_` 접두어가 붙은 컬렉션에만 쓰고, 끝나면 그 문서를 지운다.
+실제 컬렉션(`cases` 등)은 건드리지 않는다.
 
 테스트를 추가할 때 지킬 것:
 - 시각 순서를 보는 테스트는 `tick()`으로 만들기 사이에 잠깐 쉰다(진짜 DB는 시각이 같을 수 있다).
@@ -11,12 +21,18 @@
 
 from __future__ import annotations
 
+import os
 import time
+import tomllib
+import uuid
 from dataclasses import FrozenInstanceError
 from datetime import timezone
+from pathlib import Path
 
 import pytest
 
+from app.services.firebase_client import build_repo
+from app.services.firestore_repo import FirestoreRepo
 from app.services.repo import (
     ConflictError,
     InvalidValueError,
@@ -26,23 +42,54 @@ from app.services.repo import (
     STATUS_IN_REVIEW,
     STATUS_RECEIVED,
 )
+from tests.fakes.fake_firestore import FAKE_SDK, FakeFirestore
 from tests.fakes.memory_repo import InMemoryRepo
 
 SHA = "a" * 64
 
 
-def _memory() -> Repo:
-    return InMemoryRepo()
+def _memory():
+    return InMemoryRepo(), lambda: None
 
 
-# PR 2에서 ("firestore", _firestore) 한 줄을 더한다.
-_IMPLEMENTATIONS = [("memory", _memory)]
+def _fake_firestore():
+    return FirestoreRepo(FakeFirestore(), sdk=FAKE_SDK), lambda: None
+
+
+def _real_firestore():
+    """진짜 Firestore. 켜 두지 않았거나 키가 없으면 건너뛴다."""
+    if os.environ.get("RUN_FIRESTORE_TESTS") != "1":
+        pytest.skip("진짜 Firestore 테스트는 RUN_FIRESTORE_TESTS=1 일 때만 돌린다.")
+    secrets_path = Path(__file__).resolve().parents[1] / ".streamlit" / "secrets.toml"
+    if not secrets_path.exists():
+        pytest.skip(".streamlit/secrets.toml이 없다.")
+    with secrets_path.open("rb") as f:
+        service_account = tomllib.load(f).get("firebase_service_account")
+    if not service_account:
+        pytest.skip("secrets.toml에 [firebase_service_account]가 없다.")
+
+    prefix = f"test_{uuid.uuid4().hex[:8]}_"
+    repo = build_repo(service_account, prefix=prefix)
+
+    def cleanup() -> None:
+        # 이 테스트가 만든(접두어가 붙은) 컬렉션의 문서만 지운다.
+        for name in repo.collection_names:
+            for snap in repo._db.collection(name).stream():
+                snap.reference.delete()
+
+    return repo, cleanup
+
+
+_IMPLEMENTATIONS = [("memory", _memory), ("fake", _fake_firestore), ("firestore", _real_firestore)]
 
 
 @pytest.fixture(params=[name for name, _ in _IMPLEMENTATIONS])
 def repo(request) -> Repo:
-    factory = dict(_IMPLEMENTATIONS)[request.param]
-    return factory()
+    made, cleanup = dict(_IMPLEMENTATIONS)[request.param]()
+    try:
+        yield made
+    finally:
+        cleanup()
 
 
 def tick() -> None:
@@ -91,6 +138,8 @@ def test_put_user_두번째는_고치기이고_created_at은_유지된다(repo):
     second = repo.put_user("u1", "b@x.com", "admin")
     assert second.email == "b@x.com" and second.role == "admin"
     assert second.created_at == first.created_at
+    assert repo.get_user("u1").created_at == first.created_at  # 저장된 값도 그대로
+    assert repo.get_user("u1").email == "b@x.com"
     assert len(repo.list_users()) == 1
 
 
@@ -190,6 +239,17 @@ def test_list_cases_조건은_모두_만족해야_한다(repo):
     assert ids(status=STATUS_ASSIGNED, registrant_uid="r1") == {c1.case_id}
     assert ids(status=STATUS_ASSIGNED, assignee_uid="rv1", registrant_uid="r2") == {c3.case_id}
     assert ids(assignee_uid="nobody") == set()
+
+
+def test_조건이_있는_list_cases도_최신이_먼저이고_limit을_지킨다(repo):
+    ids = []
+    for _ in range(4):
+        tick()
+        ids.append(repo.create_case(exam_type="t", registrant_uid="r1").case_id)
+    repo.create_case(exam_type="t", registrant_uid="other")
+    got = [c.case_id for c in repo.list_cases(registrant_uid="r1")]
+    assert got == ids[::-1]
+    assert [c.case_id for c in repo.list_cases(registrant_uid="r1", limit=2)] == ids[::-1][:2]
 
 
 def test_list_cases_알_수_없는_status는_거부(repo):
