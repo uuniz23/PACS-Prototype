@@ -36,6 +36,7 @@ from app.services.repo import (
     require_sha256,
     require_size,
     require_status,
+    require_query_text,
     require_text,
     utcnow,
 )
@@ -125,7 +126,7 @@ class InMemoryRepo:
 
     def create_case(self, *, exam_type: str, registrant_uid: str, actor_uid: str | None = None) -> CaseRecord:
         require_text(exam_type, "exam_type")
-        require_text(registrant_uid, "registrant_uid")
+        require_query_text(registrant_uid, "registrant_uid")
         if actor_uid is not None:
             require_text(actor_uid, "actor_uid")
         now = self._clock()
@@ -185,7 +186,7 @@ class InMemoryRepo:
         if reason is not None:
             require_text(reason, "reason")
         if assignee_uid is not None:
-            require_text(assignee_uid, "assignee_uid")
+            require_query_text(assignee_uid, "assignee_uid")
         if expected_status is not None:
             require_status(expected_status, "expected_status")
         case = self._need_case(case_id)
@@ -341,7 +342,7 @@ class InMemoryRepo:
         require_rel_path(result_path, "result_path")
         if not isinstance(features, dict):
             raise InvalidValueError("features는 dict여야 합니다.")
-        require_text(run_key, "run_key")
+        require_query_text(run_key, "run_key")
         require_text(actor_uid, "actor_uid")
         self._need_image(image_id)
         run = RunRecord(

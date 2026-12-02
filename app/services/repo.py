@@ -209,6 +209,28 @@ def require_text(value: object, name: str) -> str:
     return value
 
 
+# Firestore는 where(==)에 쓰는 값이 너무 길면 질의를 거부한다
+# ("value for ... is too large to be used in a query"). 문서에 적힌 색인 값 한도는 1500바이트지만,
+# 실제로는 정확히 1500바이트인 값도 거부되었다(진짜 Firestore 테스트로 확인). 정확한 한계를 모르므로
+# 넉넉한 값으로 제한한다. 저장은 되는데 찾을 수 없는 값이 생기지 않도록, 질의 조건으로 쓰는 필드
+# (registrant_uid, assignee_uid, run_key)는 저장할 때부터 이 길이로 제한한다.
+# (Firebase Auth uid는 최대 128자이고 ID는 uuid 32자라 실제 사용에는 영향이 없다.)
+MAX_QUERY_BYTES = 1000
+
+
+def fits_query(value: object) -> bool:
+    """질의 조건(where ==)에 쓸 수 있는 길이의 문자열인가."""
+    return isinstance(value, str) and len(value.encode("utf-8")) <= MAX_QUERY_BYTES
+
+
+def require_query_text(value: object, name: str) -> str:
+    """비어 있지 않고, 질의 조건으로 쓸 수 있는 길이(1500바이트 이하)여야 한다."""
+    text = require_text(value, name)
+    if not fits_query(text):
+        raise InvalidValueError(f"{name}은(는) {MAX_QUERY_BYTES}바이트 이하여야 합니다.")
+    return text
+
+
 def require_role(role: object) -> str:
     if role not in ROLES:
         raise InvalidValueError(f"role은 {ROLES} 중 하나여야 합니다: {role!r}")

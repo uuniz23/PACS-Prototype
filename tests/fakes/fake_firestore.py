@@ -141,6 +141,10 @@ class FakeQuery:
             raise FakeFirestoreError("where(filter=FieldFilter(...)) 형태만 사용합니다(위치 인자 방식은 경고 대상).")
         if filter.op_string != "==":
             raise FakeFirestoreError("이 가짜는 == 조건만 지원합니다.")
+        if isinstance(filter.value, str) and len(filter.value.encode("utf-8")) >= 1500:
+            # 진짜 Firestore: InvalidArgument 400 "value for <field> is too large to be used in a query"
+            # 정확히 1500바이트인 값도 거부되는 것을 확인했다(한계는 그보다 조금 낮은 것으로 보인다).
+            raise FakeFirestoreError(f"value for {filter.field_path} is too large to be used in a query")
         return self._clone(filters=self._filters + (filter,))
 
     def order_by(self, field_path: str, direction: str = "ASCENDING") -> "FakeQuery":

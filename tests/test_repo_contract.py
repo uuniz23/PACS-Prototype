@@ -750,3 +750,50 @@ def test_슬래시가_든_ID가_다른_경로의_문서를_읽지_않는다(repo
     assert repo.get_case(f"{case.case_id}/x/y") is None
     assert repo.get_case(f"{case.case_id}/x") is None
     assert repo.get_case(case.case_id) == case
+
+
+# ---------------------------------------------------------------- 질의 조건 값의 길이 (진짜 Firestore는 1500바이트 초과 값으로 질의하면 오류)
+
+LONG = "가" * 400  # 400자지만 UTF-8로 1200바이트. 글자 수가 아니라 바이트로 따진다.
+
+
+def test_질의에_쓰는_uid와_run_key가_너무_길면_저장_전에_거부(repo, case, image):
+    with pytest.raises(InvalidValueError):
+        repo.create_case(exam_type="chest_xray", registrant_uid=LONG)
+    with pytest.raises(InvalidValueError):
+        repo.change_status(case.case_id, to_status=STATUS_ASSIGNED, actor_uid="a", event="e", assignee_uid=LONG)
+    with pytest.raises(InvalidValueError):
+        _run(repo, image, run_key=LONG)
+    # 거부했으므로 아무것도 바뀌지 않았다
+    assert repo.get_case(case.case_id) == case
+    assert repo.list_runs(image.image_id) == []
+
+
+def test_조건으로_쓸_수_없는_긴_값으로_조회하면_빈_결과(repo, case, image):
+    _run(repo, image)
+    assert repo.list_cases(registrant_uid=LONG) == []
+    assert repo.list_cases(assignee_uid=LONG) == []
+    assert repo.list_cases(status=STATUS_RECEIVED, registrant_uid=LONG) == []
+    assert repo.find_run(image.image_id, LONG) is None
+    assert repo.find_run(image.image_id, "k1") is not None  # 정상 값은 그대로 찾는다
+
+
+def test_허용하는_최대_길이의_값은_저장되고_다시_찾을_수_있다(repo):
+    edge = "u" * 1000  # 이 저장소가 허용하는 마지막 길이(MAX_QUERY_BYTES)
+    saved = repo.create_case(exam_type="chest_xray", registrant_uid=edge)
+    assert [c.case_id for c in repo.list_cases(registrant_uid=edge)] == [saved.case_id]
+    repo.change_status(saved.case_id, to_status=STATUS_ASSIGNED, actor_uid="a", event="e", assignee_uid=edge)
+    assert [c.case_id for c in repo.list_cases(assignee_uid=edge)] == [saved.case_id]
+
+
+def test_한도를_1바이트_넘으면_거부(repo):
+    with pytest.raises(InvalidValueError):
+        repo.create_case(exam_type="chest_xray", registrant_uid="u" * 1001)
+
+
+def test_긴_ID로_목록을_조회해도_오류_없이_빈_결과(repo):
+    for edge in ("a" * 1000, "a" * 1499, "a" * 1500):
+        assert repo.get_case(edge) is None
+        assert repo.list_images(edge) == []
+        assert repo.list_notes(edge) == []
+        assert repo.list_cases(registrant_uid=edge) == []
