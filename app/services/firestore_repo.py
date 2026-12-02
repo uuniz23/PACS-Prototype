@@ -1,0 +1,571 @@
+"""Cloud Firestore에 저장하는 Repo 구현 (실제 서비스용).
+
+`app/services/repo.py`의 `Repo` 약속을 지킨다. 어떤 행동을 해야 하는지는 그 파일과
+`tests/test_repo_contract.py`가 정한다. 이 파일은 "Firestore로 어떻게 하는가"만 맡는다.
+
+## 컬렉션 (design.md 3절)
+
+    users, cases, images, annotations, runs, notes, history
+
+문서 ID는 레코드 ID(`case_id` 등)와 같고, 같은 값이 필드로도 들어 있다(`users`는 uid).
+`history`만 자동 ID를 쓴다. `prefix`를 주면 컬렉션 이름 앞에 붙는다(테스트가 진짜 데이터와
+섞이지 않게 `test_ab12cd34_` 같은 접두어를 쓴다).
+
+## 이 파일의 설계 규칙
+
+1. **복합 색인을 만들지 않는다.** Firestore는 `where`(같다) 조건과 다른 필드의 `order_by`를
+   한 질의에 쓰면 복합 색인이 필요하다. 색인은 콘솔에서 따로 만들어야 하고 팀원 모두의
+   프로젝트에서 빠지기 쉽다. 그래서
+   - 조건이 있는 목록은 `where(같다)`만 걸어(여러 개여도 색인 없이 된다) 가져온 뒤
+     파이썬에서 정렬하고 `limit`만큼 자른다.
+   - 조건이 없는 목록만 `order_by` + `limit`을 서버에서 한다(단일 필드 색인은 자동).
+2. **한 번에 가져오는 문서 수에 상한이 있다**(`SCAN_LIMIT`). 무료 요금제 읽기 한도 때문이다.
+   한 케이스의 영상·메모, 한 영상의 박스·실행 기록이 이 수를 넘기는 일은 이 프로젝트 규모에서
+   없다고 보고, 넘기면 오래된 문서가 빠질 수 있다.
+3. **원자성**: 케이스 등록(케이스 + history)은 batch, 상태 변경(케이스 + history)은 transaction으로
+   쓴다. 나머지는 문서 하나를 쓰거나 "부모 확인 → 쓰기" 순서이며, 케이스·영상은 지우지
+   않으므로 이 정도로 충분하다.
+4. 시각은 서버 시각이 아니라 이 프로세스의 UTC 시각을 쓴다(`InMemoryRepo`와 같은 규칙).
+5. `firebase_admin`·`google.cloud`는 이 파일에서 **import하지 않는다.** 필요한 두 가지
+   (`FieldFilter`, `transactional`)만 처음 쓸 때 불러온다. 그래서 SDK가 없는 환경에서도
+   이 파일을 import하고 가짜 클라이언트로 테스트할 수 있다.
+
+## 알려진 한계
+
+- 네트워크·권한 오류는 SDK의 예외(`google.api_core.exceptions`)가 그대로 올라온다.
+  화면 쪽에서 최상위에서 한 번 받아 "잠시 후 다시 시도" 안내를 띄운다.
+- `params`/`features`/`roi`의 값은 Firestore가 저장할 수 있는 타입(문자열, 숫자, 불리언,
+  None, 리스트, dict)이어야 하고 dict 키는 비어 있지 않은 문자열이어야 한다.
+"""
+
+from __future__ import annotations
+
+import copy
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
+
+from app.services.repo import (
+    DEFAULT_LIST_LIMIT,
+    AnnotationRecord,
+    CaseRecord,
+    ConflictError,
+    HistoryRecord,
+    ImageRecord,
+    InvalidValueError,
+    NoteRecord,
+    NotFoundError,
+    RunRecord,
+    STATUS_RECEIVED,
+    UserRecord,
+    new_id,
+    require_box,
+    require_limit,
+    require_rel_path,
+    require_role,
+    require_sha256,
+    require_size,
+    require_status,
+    require_text,
+    utcnow,
+)
+
+_ASC = "ASCENDING"
+_DESC = "DESCENDING"
+
+
+def _load_sdk() -> SimpleNamespace:
+    """Firestore SDK에서 쓰는 두 가지를 불러온다. SDK가 없으면 ImportError."""
+    from google.cloud import firestore
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    return SimpleNamespace(FieldFilter=FieldFilter, transactional=firestore.transactional)
+
+
+def _dt(value: datetime) -> datetime:
+    """Firestore가 돌려주는 시각(DatetimeWithNanoseconds)을 평범한 UTC datetime으로 바꾼다."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    value = value.astimezone(timezone.utc)
+    return datetime(
+        value.year, value.month, value.day, value.hour, value.minute, value.second, value.microsecond,
+        tzinfo=timezone.utc,
+    )
+
+
+# ---------------------------------------------------------------- 문서 <-> 레코드
+
+
+def _user(d: dict) -> UserRecord:
+    return UserRecord(uid=d["uid"], email=d["email"], role=d["role"], created_at=_dt(d["created_at"]))
+
+
+def _case(d: dict) -> CaseRecord:
+    return CaseRecord(
+        case_id=d["case_id"],
+        exam_type=d["exam_type"],
+        status=d["status"],
+        registrant_uid=d["registrant_uid"],
+        assignee_uid=d["assignee_uid"],
+        created_at=_dt(d["created_at"]),
+        updated_at=_dt(d["updated_at"]),
+    )
+
+
+def _image(d: dict) -> ImageRecord:
+    return ImageRecord(
+        image_id=d["image_id"],
+        case_id=d["case_id"],
+        rel_path=d["rel_path"],
+        fmt=d["fmt"],
+        size_bytes=d["size_bytes"],
+        sha256=d["sha256"],
+        uploader_uid=d["uploader_uid"],
+        created_at=_dt(d["created_at"]),
+    )
+
+
+def _annotation(d: dict) -> AnnotationRecord:
+    return AnnotationRecord(
+        annotation_id=d["annotation_id"],
+        image_id=d["image_id"],
+        x=float(d["x"]),
+        y=float(d["y"]),
+        width=float(d["width"]),
+        height=float(d["height"]),
+        label=d["label"],
+        author_uid=d["author_uid"],
+        created_at=_dt(d["created_at"]),
+        updated_at=_dt(d["updated_at"]),
+    )
+
+
+def _run(d: dict) -> RunRecord:
+    return RunRecord(
+        run_id=d["run_id"],
+        image_id=d["image_id"],
+        algorithm=d["algorithm"],
+        version=d["version"],
+        params=copy.deepcopy(d["params"]),
+        roi=copy.deepcopy(d["roi"]),
+        result_path=d["result_path"],
+        features=copy.deepcopy(d["features"]),
+        run_key=d["run_key"],
+        actor_uid=d["actor_uid"],
+        created_at=_dt(d["created_at"]),
+    )
+
+
+def _note(d: dict) -> NoteRecord:
+    return NoteRecord(
+        note_id=d["note_id"],
+        case_id=d["case_id"],
+        body=d["body"],
+        author_uid=d["author_uid"],
+        created_at=_dt(d["created_at"]),
+    )
+
+
+def _history(d: dict) -> HistoryRecord:
+    return HistoryRecord(
+        case_id=d["case_id"],
+        event=d["event"],
+        from_status=d["from_status"],
+        to_status=d["to_status"],
+        actor_uid=d["actor_uid"],
+        reason=d["reason"],
+        created_at=_dt(d["created_at"]),
+    )
+
+
+def _history_doc(case_id, event, from_status, to_status, actor_uid, reason, now) -> dict:
+    return {
+        "case_id": case_id,
+        "event": event,
+        "from_status": from_status,
+        "to_status": to_status,
+        "actor_uid": actor_uid,
+        "reason": reason,
+        "created_at": now,
+    }
+
+
+# ---------------------------------------------------------------- 구현
+
+
+class FirestoreRepo:
+    """`Repo`를 만족하는 Firestore 구현.
+
+    `client`는 `firestore.client()`가 돌려주는 Client다(만드는 곳: `firebase_client.py`).
+    `sdk`는 테스트에서 가짜를 끼우려는 용도이며 평소에는 생략한다.
+    """
+
+    SCAN_LIMIT = 2000
+    COLLECTIONS = ("users", "cases", "images", "annotations", "runs", "notes", "history")
+
+    def __init__(self, client: Any, *, prefix: str = "", sdk: Any = None):
+        self._db = client
+        self._prefix = prefix
+        self._sdk_obj = sdk
+
+    # ------------------------------------------------------------ 내부 도구
+
+    @property
+    def collection_names(self) -> tuple[str, ...]:
+        """접두어가 붙은 실제 컬렉션 이름들(테스트 정리용)."""
+        return tuple(self._prefix + name for name in self.COLLECTIONS)
+
+    def _sdk(self) -> Any:
+        if self._sdk_obj is None:
+            self._sdk_obj = _load_sdk()
+        return self._sdk_obj
+
+    def _col(self, name: str):
+        return self._db.collection(self._prefix + name)
+
+    def _doc(self, name: str, doc_id: str):
+        return self._col(name).document(doc_id)
+
+    def _get_dict(self, name: str, doc_id: str) -> dict | None:
+        snap = self._doc(name, doc_id).get()
+        return snap.to_dict() if snap.exists else None
+
+    def _need(self, name: str, doc_id: str, label: str) -> dict:
+        data = self._get_dict(name, doc_id)
+        if data is None:
+            raise NotFoundError(f"{label}를 찾을 수 없습니다: {doc_id!r}")
+        return data
+
+    def _where(self, name: str, **equals: Any):
+        """같다(==) 조건만 건다. 여러 개여도 복합 색인이 필요 없다."""
+        query = self._col(name)
+        ff = self._sdk().FieldFilter
+        for field, value in equals.items():
+            query = query.where(filter=ff(field, "==", value))
+        return query
+
+    def _scan(self, query) -> list[dict]:
+        return [snap.to_dict() for snap in query.limit(self.SCAN_LIMIT).stream()]
+
+    @staticmethod
+    def _by_created(records: list, *, newest_first: bool) -> list:
+        return sorted(records, key=lambda r: r.created_at, reverse=newest_first)
+
+    # ------------------------------------------------------------ users
+
+    def put_user(self, uid: str, email: str, role: str) -> UserRecord:
+        require_text(uid, "uid")
+        require_text(email, "email")
+        require_role(role)
+        ref = self._doc("users", uid)
+        snap = ref.get()
+        if snap.exists:
+            ref.update({"email": email, "role": role})
+            data = {**snap.to_dict(), "email": email, "role": role}
+        else:
+            data = {"uid": uid, "email": email, "role": role, "created_at": utcnow()}
+            ref.set(data)
+        return _user(data)
+
+    def get_user(self, uid: str) -> UserRecord | None:
+        data = self._get_dict("users", uid)
+        return _user(data) if data else None
+
+    def list_users(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[UserRecord]:
+        require_limit(limit)
+        query = self._col("users").order_by("email", direction=_ASC).limit(limit)
+        return [_user(snap.to_dict()) for snap in query.stream()]
+
+    # ------------------------------------------------------------ cases
+
+    def create_case(self, *, exam_type: str, registrant_uid: str, actor_uid: str | None = None) -> CaseRecord:
+        require_text(exam_type, "exam_type")
+        require_text(registrant_uid, "registrant_uid")
+        if actor_uid is not None:
+            require_text(actor_uid, "actor_uid")
+        now = utcnow()
+        data = {
+            "case_id": new_id(),
+            "exam_type": exam_type,
+            "status": STATUS_RECEIVED,
+            "registrant_uid": registrant_uid,
+            "assignee_uid": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        batch = self._db.batch()
+        batch.set(self._doc("cases", data["case_id"]), data)
+        batch.set(
+            self._col("history").document(),
+            _history_doc(data["case_id"], "register", None, STATUS_RECEIVED, actor_uid or registrant_uid, None, now),
+        )
+        batch.commit()
+        return _case(data)
+
+    def get_case(self, case_id: str) -> CaseRecord | None:
+        data = self._get_dict("cases", case_id)
+        return _case(data) if data else None
+
+    def list_cases(
+        self,
+        *,
+        status: str | None = None,
+        assignee_uid: str | None = None,
+        registrant_uid: str | None = None,
+        limit: int = DEFAULT_LIST_LIMIT,
+    ) -> list[CaseRecord]:
+        require_limit(limit)
+        if status is not None:
+            require_status(status)
+        equals = {
+            k: v
+            for k, v in (("status", status), ("assignee_uid", assignee_uid), ("registrant_uid", registrant_uid))
+            if v is not None
+        }
+        if not equals:
+            query = self._col("cases").order_by("created_at", direction=_DESC).limit(limit)
+            return [_case(snap.to_dict()) for snap in query.stream()]
+        cases = [_case(d) for d in self._scan(self._where("cases", **equals))]
+        return self._by_created(cases, newest_first=True)[:limit]
+
+    def change_status(
+        self,
+        case_id: str,
+        *,
+        to_status: str,
+        actor_uid: str,
+        event: str,
+        reason: str | None = None,
+        assignee_uid: str | None = None,
+        expected_status: str | None = None,
+    ) -> CaseRecord:
+        require_status(to_status, "to_status")
+        require_text(actor_uid, "actor_uid")
+        require_text(event, "event")
+        if reason is not None:
+            require_text(reason, "reason")
+        if assignee_uid is not None:
+            require_text(assignee_uid, "assignee_uid")
+        if expected_status is not None:
+            require_status(expected_status, "expected_status")
+
+        case_ref = self._doc("cases", case_id)
+        history_ref = self._col("history").document()
+        now = utcnow()
+
+        @self._sdk().transactional
+        def run(transaction) -> dict:
+            snap = case_ref.get(transaction=transaction)
+            if not snap.exists:
+                raise NotFoundError(f"case_id를 찾을 수 없습니다: {case_id!r}")
+            current = snap.to_dict()
+            if expected_status is not None and current["status"] != expected_status:
+                raise ConflictError(f"현재 상태가 {current['status']!r}이어서 {expected_status!r} 기대와 다릅니다.")
+            changes: dict[str, Any] = {"status": to_status, "updated_at": now}
+            if assignee_uid is not None:
+                changes["assignee_uid"] = assignee_uid
+            transaction.update(case_ref, changes)
+            transaction.set(
+                history_ref,
+                _history_doc(case_id, event, current["status"], to_status, actor_uid, reason, now),
+            )
+            return {**current, **changes}
+
+        return _case(run(self._db.transaction()))
+
+    # ------------------------------------------------------------ images
+
+    def add_image(
+        self,
+        *,
+        case_id: str,
+        rel_path: str,
+        fmt: str,
+        size_bytes: int,
+        sha256: str,
+        uploader_uid: str,
+    ) -> ImageRecord:
+        require_rel_path(rel_path, "rel_path")
+        require_text(fmt, "fmt")
+        require_size(size_bytes)
+        require_sha256(sha256)
+        require_text(uploader_uid, "uploader_uid")
+        self._need("cases", case_id, "case_id")
+        data = {
+            "image_id": new_id(),
+            "case_id": case_id,
+            "rel_path": rel_path,
+            "fmt": fmt,
+            "size_bytes": size_bytes,
+            "sha256": sha256,
+            "uploader_uid": uploader_uid,
+            "created_at": utcnow(),
+        }
+        self._doc("images", data["image_id"]).set(data)
+        return _image(data)
+
+    def get_image(self, image_id: str) -> ImageRecord | None:
+        data = self._get_dict("images", image_id)
+        return _image(data) if data else None
+
+    def list_images(self, case_id: str) -> list[ImageRecord]:
+        images = [_image(d) for d in self._scan(self._where("images", case_id=case_id))]
+        return self._by_created(images, newest_first=False)
+
+    # ------------------------------------------------------------ annotations
+
+    def add_annotation(
+        self,
+        *,
+        image_id: str,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        label: str,
+        author_uid: str,
+    ) -> AnnotationRecord:
+        bx, by, bw, bh = require_box(x, y, width, height)
+        require_text(label, "label")
+        require_text(author_uid, "author_uid")
+        self._need("images", image_id, "image_id")
+        now = utcnow()
+        data = {
+            "annotation_id": new_id(),
+            "image_id": image_id,
+            "x": bx,
+            "y": by,
+            "width": bw,
+            "height": bh,
+            "label": label,
+            "author_uid": author_uid,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self._doc("annotations", data["annotation_id"]).set(data)
+        return _annotation(data)
+
+    def get_annotation(self, annotation_id: str) -> AnnotationRecord | None:
+        data = self._get_dict("annotations", annotation_id)
+        return _annotation(data) if data else None
+
+    def update_annotation(
+        self,
+        annotation_id: str,
+        *,
+        x: float | None = None,
+        y: float | None = None,
+        width: float | None = None,
+        height: float | None = None,
+        label: str | None = None,
+    ) -> AnnotationRecord:
+        old = self._need("annotations", annotation_id, "annotation_id")
+        bx, by, bw, bh = require_box(
+            old["x"] if x is None else x,
+            old["y"] if y is None else y,
+            old["width"] if width is None else width,
+            old["height"] if height is None else height,
+        )
+        if label is not None:
+            require_text(label, "label")
+        changes = {
+            "x": bx,
+            "y": by,
+            "width": bw,
+            "height": bh,
+            "label": old["label"] if label is None else label,
+            "updated_at": utcnow(),
+        }
+        self._doc("annotations", annotation_id).update(changes)
+        return _annotation({**old, **changes})
+
+    def delete_annotation(self, annotation_id: str) -> None:
+        self._need("annotations", annotation_id, "annotation_id")
+        self._doc("annotations", annotation_id).delete()
+
+    def list_annotations(self, image_id: str) -> list[AnnotationRecord]:
+        anns = [_annotation(d) for d in self._scan(self._where("annotations", image_id=image_id))]
+        return self._by_created(anns, newest_first=False)
+
+    # ------------------------------------------------------------ runs
+
+    def add_run(
+        self,
+        *,
+        image_id: str,
+        algorithm: str,
+        version: str,
+        params: dict[str, Any],
+        roi: dict[str, Any] | None,
+        result_path: str,
+        features: dict[str, Any],
+        run_key: str,
+        actor_uid: str,
+    ) -> RunRecord:
+        require_text(algorithm, "algorithm")
+        require_text(version, "version")
+        if not isinstance(params, dict):
+            raise InvalidValueError("params는 dict여야 합니다.")
+        if roi is not None and not isinstance(roi, dict):
+            raise InvalidValueError("roi는 dict 또는 None이어야 합니다.")
+        require_rel_path(result_path, "result_path")
+        if not isinstance(features, dict):
+            raise InvalidValueError("features는 dict여야 합니다.")
+        require_text(run_key, "run_key")
+        require_text(actor_uid, "actor_uid")
+        self._need("images", image_id, "image_id")
+        data = {
+            "run_id": new_id(),
+            "image_id": image_id,
+            "algorithm": algorithm,
+            "version": version,
+            "params": copy.deepcopy(params),
+            "roi": copy.deepcopy(roi),
+            "result_path": result_path,
+            "features": copy.deepcopy(features),
+            "run_key": run_key,
+            "actor_uid": actor_uid,
+            "created_at": utcnow(),
+        }
+        self._doc("runs", data["run_id"]).set(data)
+        return _run(data)
+
+    def get_run(self, run_id: str) -> RunRecord | None:
+        data = self._get_dict("runs", run_id)
+        return _run(data) if data else None
+
+    def find_run(self, image_id: str, run_key: str) -> RunRecord | None:
+        runs = [_run(d) for d in self._scan(self._where("runs", image_id=image_id, run_key=run_key))]
+        newest = self._by_created(runs, newest_first=True)
+        return newest[0] if newest else None
+
+    def list_runs(self, image_id: str, *, limit: int = DEFAULT_LIST_LIMIT) -> list[RunRecord]:
+        require_limit(limit)
+        runs = [_run(d) for d in self._scan(self._where("runs", image_id=image_id))]
+        return self._by_created(runs, newest_first=True)[:limit]
+
+    # ------------------------------------------------------------ notes
+
+    def add_note(self, *, case_id: str, body: str, author_uid: str) -> NoteRecord:
+        require_text(body, "body")
+        require_text(author_uid, "author_uid")
+        self._need("cases", case_id, "case_id")
+        data = {
+            "note_id": new_id(),
+            "case_id": case_id,
+            "body": body,
+            "author_uid": author_uid,
+            "created_at": utcnow(),
+        }
+        self._doc("notes", data["note_id"]).set(data)
+        return _note(data)
+
+    def list_notes(self, case_id: str) -> list[NoteRecord]:
+        notes = [_note(d) for d in self._scan(self._where("notes", case_id=case_id))]
+        return self._by_created(notes, newest_first=False)
+
+    # ------------------------------------------------------------ history
+
+    def list_history(self, case_id: str) -> list[HistoryRecord]:
+        entries = [_history(d) for d in self._scan(self._where("history", case_id=case_id))]
+        return self._by_created(entries, newest_first=False)
