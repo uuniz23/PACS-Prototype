@@ -14,7 +14,9 @@ def load_data() -> pd.DataFrame:
 def init_session_state() -> None:
     """앱에 필요한 기본 세션 상태들을 초기화합니다."""
     if "current_page" not in st.session_state:
-        st.session_state.current_page = "홈"
+        st.session_state.current_page = "케이스"
+    if "history" not in st.session_state:
+        st.session_state.history = []
     if "data" not in st.session_state:
         st.session_state.data = load_data()
     if "search_keyword" not in st.session_state:
