@@ -682,3 +682,71 @@ def test_넘겨준_dict를_나중에_바꿔도_저장된_값은_그대로(repo, 
     params["k"] = 0
     assert repo.get_run(r.run_id).params == {"k": 3}
 
+
+# ---------------------------------------------------------------- 존재할 수 없는 ID
+# 화면에서 ID를 입력값으로 받을 수 있으므로, 이상한 ID도 "없는 ID"처럼 다뤄야 한다.
+# (진짜 Firestore는 '/'가 든 ID를 경로로 해석해 오류가 나거나 다른 경로의 문서를 읽는다.)
+
+BAD_IDS = [
+    pytest.param("", id="빈값"),
+    pytest.param("a/b", id="a-b"),
+    pytest.param("a/b/c", id="a-b-c"),
+    pytest.param("/", id="슬래시"),
+    pytest.param("..", id="점점"),
+    pytest.param(".", id="점"),
+    pytest.param("__x__", id="예약이름"),
+    pytest.param("a" * 1501, id="너무김"),
+]
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_존재할_수_없는_ID로_조회하면_None(repo, bad):
+    assert repo.get_user(bad) is None
+    assert repo.get_case(bad) is None
+    assert repo.get_image(bad) is None
+    assert repo.get_annotation(bad) is None
+    assert repo.get_run(bad) is None
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_존재할_수_없는_ID로_목록을_조회하면_빈_목록(repo, bad):
+    assert repo.list_images(bad) == []
+    assert repo.list_annotations(bad) == []
+    assert repo.list_runs(bad) == []
+    assert repo.find_run(bad, "k") is None
+    assert repo.list_notes(bad) == []
+    assert repo.list_history(bad) == []
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_존재할_수_없는_ID로_수정_삭제_추가하면_NotFound(repo, bad):
+    with pytest.raises(NotFoundError):
+        repo.change_status(bad, to_status=STATUS_ASSIGNED, actor_uid="a", event="e")
+    with pytest.raises(NotFoundError):
+        repo.update_annotation(bad, x=1)
+    with pytest.raises(NotFoundError):
+        repo.delete_annotation(bad)
+    with pytest.raises(NotFoundError):
+        repo.add_image(case_id=bad, rel_path="a/b.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u")
+    with pytest.raises(NotFoundError):
+        repo.add_note(case_id=bad, body="x", author_uid="u")
+    with pytest.raises(NotFoundError):
+        repo.add_annotation(image_id=bad, x=0, y=0, width=1, height=1, label="l", author_uid="u")
+    with pytest.raises(NotFoundError):
+        repo.add_run(
+            image_id=bad, algorithm="a", version="1", params={}, roi=None, result_path="r.png",
+            features={}, run_key="k", actor_uid="u",
+        )
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_uid가_문서_ID로_쓸_수_없는_값이면_put_user는_거부(repo, bad):
+    with pytest.raises(InvalidValueError):
+        repo.put_user(bad, "a@x.com", "admin")
+
+
+def test_슬래시가_든_ID가_다른_경로의_문서를_읽지_않는다(repo, case):
+    # "<case_id>/x/y"는 진짜 Firestore에서 cases/<case_id>/x/y(하위 문서)로 해석된다.
+    assert repo.get_case(f"{case.case_id}/x/y") is None
+    assert repo.get_case(f"{case.case_id}/x") is None
+    assert repo.get_case(case.case_id) == case

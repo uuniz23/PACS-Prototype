@@ -29,6 +29,7 @@ from app.services.repo import (
     UserRecord,
     new_id,
     require_box,
+    require_doc_id,
     require_limit,
     require_rel_path,
     require_role,
@@ -104,6 +105,7 @@ class InMemoryRepo:
         require_text(uid, "uid")
         require_text(email, "email")
         require_role(role)
+        require_doc_id(uid, "uid")
         old = self._users.get(uid)
         record = UserRecord(uid=uid, email=email, role=role, created_at=old.created_at if old else self._clock())
         self._users[uid] = record

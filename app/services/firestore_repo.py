@@ -58,8 +58,10 @@ from app.services.repo import (
     RunRecord,
     STATUS_RECEIVED,
     UserRecord,
+    is_valid_id,
     new_id,
     require_box,
+    require_doc_id,
     require_limit,
     require_rel_path,
     require_role,
@@ -224,9 +226,13 @@ class FirestoreRepo:
         return self._db.collection(self._prefix + name)
 
     def _doc(self, name: str, doc_id: str):
+        # 마지막 방어선: 쓸 수 없는 ID(특히 '/' 포함)가 SDK까지 가면 오류가 나거나 다른 경로를 가리킨다.
+        require_doc_id(doc_id, f"{name} 문서 ID")
         return self._col(name).document(doc_id)
 
     def _get_dict(self, name: str, doc_id: str) -> dict | None:
+        if not is_valid_id(doc_id):  # 존재할 수 없는 ID는 없는 문서와 같다
+            return None
         snap = self._doc(name, doc_id).get()
         return snap.to_dict() if snap.exists else None
 
@@ -257,6 +263,7 @@ class FirestoreRepo:
         require_text(uid, "uid")
         require_text(email, "email")
         require_role(role)
+        require_doc_id(uid, "uid")
         ref = self._doc("users", uid)
         snap = ref.get()
         if snap.exists:
@@ -349,6 +356,8 @@ class FirestoreRepo:
         if expected_status is not None:
             require_status(expected_status, "expected_status")
 
+        if not is_valid_id(case_id):
+            raise NotFoundError(f"case_id를 찾을 수 없습니다: {case_id!r}")
         case_ref = self._doc("cases", case_id)
         history_ref = self._col("history").document()
         now = utcnow()

@@ -183,7 +183,13 @@ class FakeCollection(FakeQuery):
         super().__init__(db, name)
 
     def document(self, doc_id: str | None = None) -> FakeDocumentReference:
-        return FakeDocumentReference(self._db, self._collection, doc_id or uuid.uuid4().hex[:20])
+        if doc_id is None:
+            doc_id = uuid.uuid4().hex[:20]  # 진짜도 None이면 자동 ID
+        # 진짜 SDK: 문서 ID에 '/'가 들어 있으면 경로로 해석한다. 'a/b'는 ValueError(문서 경로는 짝수 구간),
+        # 'a/b/c'는 cases/a/b/c, 즉 하위 컬렉션의 다른 문서를 가리킨다. 빈 ID도 오류다.
+        if not isinstance(doc_id, str) or doc_id == "" or "/" in doc_id:
+            raise FakeFirestoreError(f"문서 ID가 올바르지 않습니다(빈 값이거나 '/' 포함): {doc_id!r}")
+        return FakeDocumentReference(self._db, self._collection, doc_id)
 
 
 class _Writes:
