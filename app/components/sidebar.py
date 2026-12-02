@@ -4,6 +4,9 @@ import streamlit as st
 
 from app.components.session import get_current_user, logout
 
+PAGES = ["케이스", "등록", "이력", "사용자"]
+PAGE_LABELS = {"케이스": "📁 케이스", "등록": "➕ 등록", "이력": "🕘 이력", "사용자": "👤 사용자"}
+
 
 def render_sidebar() -> str:
     """사이드바를 렌더링하고 선택된 페이지 이름을 반환합니다."""
@@ -20,13 +23,11 @@ def render_sidebar() -> str:
         st.divider()
 
         # 네비게이션
-        pages = ["🏠 홈 (개요)", "📊 영상검사 대시보드"]
-        current_idx = 0 if st.session_state.get("current_page") == "홈" else 1
-
         selected_page = st.radio(
             "메뉴 바로가기",
-            options=pages,
-            index=current_idx,
+            options=PAGES,
+            format_func=lambda name: PAGE_LABELS[name],
+            key="current_page",
             label_visibility="collapsed",
         )
 
@@ -40,4 +41,4 @@ def render_sidebar() -> str:
         st.divider()
         st.caption("PACS Team v1.0.0")
 
-    return "홈" if "홈" in selected_page else "대시보드"
+    return selected_page
