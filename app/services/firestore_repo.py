@@ -58,20 +58,29 @@ from app.services.repo import (
     RunRecord,
     STATUS_RECEIVED,
     UserRecord,
+    fits_query,
+    is_valid_id,
     new_id,
     require_box,
+    require_doc_id,
     require_limit,
     require_rel_path,
     require_role,
     require_sha256,
     require_size,
     require_status,
+    require_query_text,
     require_text,
     utcnow,
 )
 
 _ASC = "ASCENDING"
 _DESC = "DESCENDING"
+
+
+def _queryable_id(value: object) -> bool:
+    """where(==) 조건에 쓸 ID로 존재할 수 있는 값인가. 아니면 일치하는 문서가 있을 수 없다."""
+    return is_valid_id(value) and fits_query(value)
 
 
 def _load_sdk() -> SimpleNamespace:
@@ -224,9 +233,13 @@ class FirestoreRepo:
         return self._db.collection(self._prefix + name)
 
     def _doc(self, name: str, doc_id: str):
+        # 마지막 방어선: 쓸 수 없는 ID(특히 '/' 포함)가 SDK까지 가면 오류가 나거나 다른 경로를 가리킨다.
+        require_doc_id(doc_id, f"{name} 문서 ID")
         return self._col(name).document(doc_id)
 
     def _get_dict(self, name: str, doc_id: str) -> dict | None:
+        if not is_valid_id(doc_id):  # 존재할 수 없는 ID는 없는 문서와 같다
+            return None
         snap = self._doc(name, doc_id).get()
         return snap.to_dict() if snap.exists else None
 
@@ -257,6 +270,7 @@ class FirestoreRepo:
         require_text(uid, "uid")
         require_text(email, "email")
         require_role(role)
+        require_doc_id(uid, "uid")
         ref = self._doc("users", uid)
         snap = ref.get()
         if snap.exists:
@@ -280,7 +294,7 @@ class FirestoreRepo:
 
     def create_case(self, *, exam_type: str, registrant_uid: str, actor_uid: str | None = None) -> CaseRecord:
         require_text(exam_type, "exam_type")
-        require_text(registrant_uid, "registrant_uid")
+        require_query_text(registrant_uid, "registrant_uid")
         if actor_uid is not None:
             require_text(actor_uid, "actor_uid")
         now = utcnow()
@@ -317,6 +331,9 @@ class FirestoreRepo:
         require_limit(limit)
         if status is not None:
             require_status(status)
+        for uid in (assignee_uid, registrant_uid):
+            if uid is not None and not fits_query(uid):  # 저장할 수 없는 값이므로 일치하는 케이스도 없다
+                return []
         equals = {
             k: v
             for k, v in (("status", status), ("assignee_uid", assignee_uid), ("registrant_uid", registrant_uid))
@@ -345,10 +362,12 @@ class FirestoreRepo:
         if reason is not None:
             require_text(reason, "reason")
         if assignee_uid is not None:
-            require_text(assignee_uid, "assignee_uid")
+            require_query_text(assignee_uid, "assignee_uid")
         if expected_status is not None:
             require_status(expected_status, "expected_status")
 
+        if not is_valid_id(case_id):
+            raise NotFoundError(f"case_id를 찾을 수 없습니다: {case_id!r}")
         case_ref = self._doc("cases", case_id)
         history_ref = self._col("history").document()
         now = utcnow()
@@ -409,6 +428,8 @@ class FirestoreRepo:
         return _image(data) if data else None
 
     def list_images(self, case_id: str) -> list[ImageRecord]:
+        if not _queryable_id(case_id):
+            return []
         images = [_image(d) for d in self._scan(self._where("images", case_id=case_id))]
         return self._by_created(images, newest_first=False)
 
@@ -484,6 +505,8 @@ class FirestoreRepo:
         self._doc("annotations", annotation_id).delete()
 
     def list_annotations(self, image_id: str) -> list[AnnotationRecord]:
+        if not _queryable_id(image_id):
+            return []
         anns = [_annotation(d) for d in self._scan(self._where("annotations", image_id=image_id))]
         return self._by_created(anns, newest_first=False)
 
@@ -511,7 +534,7 @@ class FirestoreRepo:
         require_rel_path(result_path, "result_path")
         if not isinstance(features, dict):
             raise InvalidValueError("features는 dict여야 합니다.")
-        require_text(run_key, "run_key")
+        require_query_text(run_key, "run_key")
         require_text(actor_uid, "actor_uid")
         self._need("images", image_id, "image_id")
         data = {
@@ -535,12 +558,16 @@ class FirestoreRepo:
         return _run(data) if data else None
 
     def find_run(self, image_id: str, run_key: str) -> RunRecord | None:
+        if not _queryable_id(image_id) or not fits_query(run_key):
+            return None
         runs = [_run(d) for d in self._scan(self._where("runs", image_id=image_id, run_key=run_key))]
         newest = self._by_created(runs, newest_first=True)
         return newest[0] if newest else None
 
     def list_runs(self, image_id: str, *, limit: int = DEFAULT_LIST_LIMIT) -> list[RunRecord]:
         require_limit(limit)
+        if not _queryable_id(image_id):
+            return []
         runs = [_run(d) for d in self._scan(self._where("runs", image_id=image_id))]
         return self._by_created(runs, newest_first=True)[:limit]
 
@@ -561,11 +588,15 @@ class FirestoreRepo:
         return _note(data)
 
     def list_notes(self, case_id: str) -> list[NoteRecord]:
+        if not _queryable_id(case_id):
+            return []
         notes = [_note(d) for d in self._scan(self._where("notes", case_id=case_id))]
         return self._by_created(notes, newest_first=False)
 
     # ------------------------------------------------------------ history
 
     def list_history(self, case_id: str) -> list[HistoryRecord]:
+        if not _queryable_id(case_id):
+            return []
         entries = [_history(d) for d in self._scan(self._where("history", case_id=case_id))]
         return self._by_created(entries, newest_first=False)

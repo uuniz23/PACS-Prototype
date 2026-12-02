@@ -682,3 +682,118 @@ def test_넘겨준_dict를_나중에_바꿔도_저장된_값은_그대로(repo, 
     params["k"] = 0
     assert repo.get_run(r.run_id).params == {"k": 3}
 
+
+# ---------------------------------------------------------------- 존재할 수 없는 ID
+# 화면에서 ID를 입력값으로 받을 수 있으므로, 이상한 ID도 "없는 ID"처럼 다뤄야 한다.
+# (진짜 Firestore는 '/'가 든 ID를 경로로 해석해 오류가 나거나 다른 경로의 문서를 읽는다.)
+
+BAD_IDS = [
+    pytest.param("", id="빈값"),
+    pytest.param("a/b", id="a-b"),
+    pytest.param("a/b/c", id="a-b-c"),
+    pytest.param("/", id="슬래시"),
+    pytest.param("..", id="점점"),
+    pytest.param(".", id="점"),
+    pytest.param("__x__", id="예약이름"),
+    pytest.param("a" * 1501, id="너무김"),
+]
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_존재할_수_없는_ID로_조회하면_None(repo, bad):
+    assert repo.get_user(bad) is None
+    assert repo.get_case(bad) is None
+    assert repo.get_image(bad) is None
+    assert repo.get_annotation(bad) is None
+    assert repo.get_run(bad) is None
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_존재할_수_없는_ID로_목록을_조회하면_빈_목록(repo, bad):
+    assert repo.list_images(bad) == []
+    assert repo.list_annotations(bad) == []
+    assert repo.list_runs(bad) == []
+    assert repo.find_run(bad, "k") is None
+    assert repo.list_notes(bad) == []
+    assert repo.list_history(bad) == []
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_존재할_수_없는_ID로_수정_삭제_추가하면_NotFound(repo, bad):
+    with pytest.raises(NotFoundError):
+        repo.change_status(bad, to_status=STATUS_ASSIGNED, actor_uid="a", event="e")
+    with pytest.raises(NotFoundError):
+        repo.update_annotation(bad, x=1)
+    with pytest.raises(NotFoundError):
+        repo.delete_annotation(bad)
+    with pytest.raises(NotFoundError):
+        repo.add_image(case_id=bad, rel_path="a/b.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u")
+    with pytest.raises(NotFoundError):
+        repo.add_note(case_id=bad, body="x", author_uid="u")
+    with pytest.raises(NotFoundError):
+        repo.add_annotation(image_id=bad, x=0, y=0, width=1, height=1, label="l", author_uid="u")
+    with pytest.raises(NotFoundError):
+        repo.add_run(
+            image_id=bad, algorithm="a", version="1", params={}, roi=None, result_path="r.png",
+            features={}, run_key="k", actor_uid="u",
+        )
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_uid가_문서_ID로_쓸_수_없는_값이면_put_user는_거부(repo, bad):
+    with pytest.raises(InvalidValueError):
+        repo.put_user(bad, "a@x.com", "admin")
+
+
+def test_슬래시가_든_ID가_다른_경로의_문서를_읽지_않는다(repo, case):
+    # "<case_id>/x/y"는 진짜 Firestore에서 cases/<case_id>/x/y(하위 문서)로 해석된다.
+    assert repo.get_case(f"{case.case_id}/x/y") is None
+    assert repo.get_case(f"{case.case_id}/x") is None
+    assert repo.get_case(case.case_id) == case
+
+
+# ---------------------------------------------------------------- 질의 조건 값의 길이 (진짜 Firestore는 1500바이트 초과 값으로 질의하면 오류)
+
+LONG = "가" * 400  # 400자지만 UTF-8로 1200바이트. 글자 수가 아니라 바이트로 따진다.
+
+
+def test_질의에_쓰는_uid와_run_key가_너무_길면_저장_전에_거부(repo, case, image):
+    with pytest.raises(InvalidValueError):
+        repo.create_case(exam_type="chest_xray", registrant_uid=LONG)
+    with pytest.raises(InvalidValueError):
+        repo.change_status(case.case_id, to_status=STATUS_ASSIGNED, actor_uid="a", event="e", assignee_uid=LONG)
+    with pytest.raises(InvalidValueError):
+        _run(repo, image, run_key=LONG)
+    # 거부했으므로 아무것도 바뀌지 않았다
+    assert repo.get_case(case.case_id) == case
+    assert repo.list_runs(image.image_id) == []
+
+
+def test_조건으로_쓸_수_없는_긴_값으로_조회하면_빈_결과(repo, case, image):
+    _run(repo, image)
+    assert repo.list_cases(registrant_uid=LONG) == []
+    assert repo.list_cases(assignee_uid=LONG) == []
+    assert repo.list_cases(status=STATUS_RECEIVED, registrant_uid=LONG) == []
+    assert repo.find_run(image.image_id, LONG) is None
+    assert repo.find_run(image.image_id, "k1") is not None  # 정상 값은 그대로 찾는다
+
+
+def test_허용하는_최대_길이의_값은_저장되고_다시_찾을_수_있다(repo):
+    edge = "u" * 1000  # 이 저장소가 허용하는 마지막 길이(MAX_QUERY_BYTES)
+    saved = repo.create_case(exam_type="chest_xray", registrant_uid=edge)
+    assert [c.case_id for c in repo.list_cases(registrant_uid=edge)] == [saved.case_id]
+    repo.change_status(saved.case_id, to_status=STATUS_ASSIGNED, actor_uid="a", event="e", assignee_uid=edge)
+    assert [c.case_id for c in repo.list_cases(assignee_uid=edge)] == [saved.case_id]
+
+
+def test_한도를_1바이트_넘으면_거부(repo):
+    with pytest.raises(InvalidValueError):
+        repo.create_case(exam_type="chest_xray", registrant_uid="u" * 1001)
+
+
+def test_긴_ID로_목록을_조회해도_오류_없이_빈_결과(repo):
+    for edge in ("a" * 1000, "a" * 1499, "a" * 1500):
+        assert repo.get_case(edge) is None
+        assert repo.list_images(edge) == []
+        assert repo.list_notes(edge) == []
+        assert repo.list_cases(registrant_uid=edge) == []
