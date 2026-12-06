@@ -74,7 +74,7 @@ def test_prefix를_주면_그_이름의_컬렉션에만_쓴다(db):
     c = repo.create_case(exam_type="t", registrant_uid="u")
     assert db.raw("cases") == {}  # 진짜 이름의 컬렉션은 비어 있다
     assert list(db.raw("test_ab12_cases")) == [c.case_id]
-    assert "test_ab12_history" in repo.collection_names and len(repo.collection_names) == 7
+    assert "test_ab12_history" in repo.collection_names and len(repo.collection_names) == 8
     assert FirestoreRepo(db, sdk=FAKE_SDK).get_case(c.case_id) is None
 
 
