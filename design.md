@@ -24,8 +24,6 @@ tests/                  pytest
 
 - 규칙: `app/core/`는 `streamlit`과 `firebase_admin`을 import하지 않는다. 그래야 `pytest`가 Firebase 없이 돈다.
 
-- 현재 저장소의 `app/logic.py`, `app/utils/`는 샘플 코드이므로 뼈대 PR에서 정리하거나 `core/`로 옮긴다.
-
 ## 3. Firestore 컬렉션
 
 Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 필드에 적어 연결한다.

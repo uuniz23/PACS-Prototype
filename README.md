@@ -11,11 +11,11 @@ Python · Streamlit · Firebase(Authentication, Cloud Firestore) 기반 교육�
 PACS-Prototype/
 ├── streamlit_app.py          앱 진입점 (streamlit run 대상)
 ├── app/
-│   ├── components/sidebar.py 사이드바
-│   ├── pages/                화면 (현재는 샘플 화면)
-│   ├── utils/helpers.py      세션 상태 도우미
-│   └── logic.py              계산 로직 (테스트 대상)
-├── tests/test_logic.py       pytest 테스트
+│   ├── components/           사이드바, 로그인 세션, 준비 중 표시
+│   ├── pages/                화면 (구현 전 화면은 '준비 중'으로 표시)
+│   ├── services/             로그인(auth) 등 외부 서비스 호출
+│   └── core/                 순수 계산 함수 (DICOM, windowing 등)
+├── tests/                    pytest 테스트
 ├── .streamlit/
 │   ├── config.toml           테마·서버 설정
 │   └── secrets.toml.example  키 이름 예시 (값 없음)
@@ -26,7 +26,7 @@ PACS-Prototype/
 └── requirements-dev.txt      테스트 패키지 (pytest)
 ```
 
-샘플 화면과 샘플 데이터는 PACS 기능으로 교체될 예정입니다. 폴더 구조는 설계 문서에서 확정합니다.
+'준비 중' 화면은 작업 목록의 해당 작업(T##)에서 실제 화면으로 교체됩니다. 폴더 구조는 `design.md`를 따릅니다.
 
 ## 로컬 실행
 
@@ -75,9 +75,6 @@ Windows는 가상환경 폴더가 `bin`이 아니라 `Scripts`입니다. 사용�
 - 실제 키 값은 이 저장소에 없습니다. 값은 **팀장에게 직접 받아** `.streamlit/secrets.toml`에 저장합니다.
 - 필요한 키 이름은 `.streamlit/secrets.toml.example`을 참고합니다.
 - `secrets.toml`, 서비스 계정 JSON, 비밀번호는 커밋·Issue·PR·단체방에 올리지 않습니다.
-- 평소 `pytest`는 Firebase에 연결하지 않습니다(가짜 저장소 사용). 진짜 Firestore로 저장소 코드를 확인하려면 키가 있는 PC에서
-  `RUN_FIRESTORE_TESTS=1`을 켜고 `python -m pytest tests/test_repo_contract.py`를 실행합니다.
-  이 테스트는 `test_`로 시작하는 임시 컬렉션에만 쓰고 끝나면 지웁니다. (PowerShell: `$env:RUN_FIRESTORE_TESTS=1`)
 
 ## 협업 규칙
 
