@@ -3,7 +3,19 @@
 import streamlit as st
 
 from app.components.session import fake_login_enabled, make_fake_user, set_current_user
+from app.services import firebase_client
 from app.services.auth import AuthError, sign_in
+from app.services.user_admin import fetch_role
+
+
+def _load_role(uid: str) -> tuple[str | None, str | None]:
+    """users 문서에서 역할을 읽는다. (역할, 안내문). 읽지 못해도 로그인은 되고 역할은 없음(None)이 된다."""
+    try:
+        return fetch_role(firebase_client.get_repo(), uid), None
+    except firebase_client.RepoConfigError as exc:
+        return None, exc.message
+    except Exception:  # 네트워크 오류 등: 로그인 자체는 막지 않는다
+        return None, "역할 정보를 불러오지 못했습니다. 잠시 후 다시 로그인해 주세요."
 
 
 def render_login_page() -> None:
@@ -35,5 +47,6 @@ def render_login_page() -> None:
             st.error(err.message)
             return
 
-        set_current_user(user)
+        role, role_error = _load_role(user.uid)
+        set_current_user(user, role=role, role_error=role_error)
         st.rerun()
