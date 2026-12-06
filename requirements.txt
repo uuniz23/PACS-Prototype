@@ -10,3 +10,4 @@ requests>=2.31.0
 firebase-admin>=7.0.0
 pydicom>=3.0.0
 pillow>=10.0.0  # JPEG 압축 DICOM의 픽셀 해제에 사용 (pydicom이 Pillow로 풀기 때문)
+opencv-python-headless>=4.8.0  # Median, CLAHE, Otsu (Python 3.14 wheel 확인: macOS arm64, Linux x86_64)
