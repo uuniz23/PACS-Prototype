@@ -5,10 +5,10 @@
 
 ## 컬렉션 (design.md 3절)
 
-    users, cases, images, annotations, runs, notes, history
+    users, cases, images, annotations, runs, notes, history, role_history
 
 문서 ID는 레코드 ID(`case_id` 등)와 같고, 같은 값이 필드로도 들어 있다(`users`는 uid).
-`history`만 자동 ID를 쓴다. `prefix`를 주면 컬렉션 이름 앞에 붙는다(테스트가 진짜 데이터와
+`history`와 `role_history`는 자동 ID를 쓴다. `prefix`를 주면 컬렉션 이름 앞에 붙는다(테스트가 진짜 데이터와
 섞이지 않게 `test_ab12cd34_` 같은 접두어를 쓴다).
 
 ## 이 파일의 설계 규칙
@@ -22,8 +22,8 @@
 2. **한 번에 가져오는 문서 수에 상한이 있다**(`SCAN_LIMIT`). 무료 요금제 읽기 한도 때문이다.
    한 케이스의 영상·메모, 한 영상의 박스·실행 기록이 이 수를 넘기는 일은 이 프로젝트 규모에서
    없다고 보고, 넘기면 오래된 문서가 빠질 수 있다.
-3. **원자성**: 케이스 등록(케이스 + history)은 batch, 상태 변경(케이스 + history)은 transaction으로
-   쓴다. 나머지는 문서 하나를 쓰거나 "부모 확인 → 쓰기" 순서이며, 케이스·영상은 지우지
+3. **원자성**: 케이스 등록(케이스 + history)은 batch, 상태 변경(케이스 + history)과
+   역할 변경(사용자 + role_history)은 transaction으로 쓴다. 나머지는 문서 하나를 쓰거나 "부모 확인 → 쓰기" 순서이며, 케이스·영상은 지우지
    않으므로 이 정도로 충분하다.
 4. 시각은 서버 시각이 아니라 이 프로세스의 UTC 시각을 쓴다(`InMemoryRepo`와 같은 규칙).
 5. `firebase_admin`·`google.cloud`는 이 파일에서 **import하지 않는다.** 필요한 두 가지
@@ -55,6 +55,7 @@ from app.services.repo import (
     InvalidValueError,
     NoteRecord,
     NotFoundError,
+    RoleChangeRecord,
     RunRecord,
     STATUS_RECEIVED,
     UserRecord,
@@ -178,6 +179,18 @@ def _history(d: dict) -> HistoryRecord:
     )
 
 
+def _role_change(d: dict) -> RoleChangeRecord:
+    return RoleChangeRecord(
+        change_id=d["change_id"],
+        uid=d["uid"],
+        email=d["email"],
+        from_role=d["from_role"],
+        to_role=d["to_role"],
+        actor_uid=d["actor_uid"],
+        created_at=_dt(d["created_at"]),
+    )
+
+
 def _history_doc(case_id, event, from_status, to_status, actor_uid, reason, now) -> dict:
     return {
         "case_id": case_id,
@@ -201,7 +214,7 @@ class FirestoreRepo:
     """
 
     SCAN_LIMIT = 2000
-    COLLECTIONS = ("users", "cases", "images", "annotations", "runs", "notes", "history")
+    COLLECTIONS = ("users", "cases", "images", "annotations", "runs", "notes", "history", "role_history")
 
     def __init__(self, client: Any, *, prefix: str = "", sdk: Any = None):
         self._db = client
@@ -275,6 +288,48 @@ class FirestoreRepo:
         require_limit(limit)
         query = self._col("users").order_by("email", direction=_ASC).limit(limit)
         return [_user(snap.to_dict()) for snap in query.stream()]
+
+    def set_user_role(self, uid: str, *, email: str, role: str, actor_uid: str) -> UserRecord:
+        require_text(uid, "uid")
+        require_text(email, "email")
+        require_role(role)
+        require_text(actor_uid, "actor_uid")
+        user_ref = self._doc("users", uid)
+        change_ref = self._col("role_history").document()
+        now = utcnow()
+
+        @self._sdk().transactional
+        def run(transaction) -> dict:
+            snap = user_ref.get(transaction=transaction)
+            old = snap.to_dict() if snap.exists else None
+            if old is None:
+                data = {"uid": uid, "email": email, "role": role, "created_at": now}
+                transaction.set(user_ref, data)
+            else:
+                data = {**old, "email": email, "role": role}
+                transaction.update(user_ref, {"email": email, "role": role})
+            from_role = old["role"] if old else None
+            if from_role != role:
+                transaction.set(
+                    change_ref,
+                    {
+                        "change_id": change_ref.id,
+                        "uid": uid,
+                        "email": email,
+                        "from_role": from_role,
+                        "to_role": role,
+                        "actor_uid": actor_uid,
+                        "created_at": now,
+                    },
+                )
+            return data
+
+        return _user(run(self._db.transaction()))
+
+    def list_role_history(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[RoleChangeRecord]:
+        require_limit(limit)
+        query = self._col("role_history").order_by("created_at", direction=_DESC).limit(limit)
+        return [_role_change(snap.to_dict()) for snap in query.stream()]
 
     # ------------------------------------------------------------ cases
 
