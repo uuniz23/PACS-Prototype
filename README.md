@@ -70,6 +70,11 @@ Windows는 가상환경 폴더가 `bin`이 아니라 `Scripts`입니다. 사용�
 2. Data 탭에서 `stage_2_train_images`(DICOM)와 `stage_2_train_labels.csv`를 받습니다.
 3. 프로젝트 폴더에 `data/` 폴더를 만들어 넣습니다. 영상은 전체를 쓰지 말고 일부(100~200장)만 골라 씁니다.
 4. `data/`와 `*.dcm`은 `.gitignore`에 들어 있으므로 커밋되지 않습니다. `git status`에 보이면 올리기 전에 알려 주세요.
+5. 영상을 넣은 뒤 아래 스크립트로 라벨 파일과 박스 위치를 확인할 수 있습니다. 환자·양성·음성·박스 수를 출력하고,
+   양성 영상 몇 장에 박스를 그려 `data/box_check/`에 PNG로 저장합니다.
+   ```bash
+   python scripts/check_boxes.py --n 5
+   ```
 
 ## Firebase 설정 (비밀 값)
 
