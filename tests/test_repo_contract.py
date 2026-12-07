@@ -215,6 +215,13 @@ def test_set_user_role_잘못된_값은_거부하고_아무것도_바꾸지_않�
     assert repo.list_role_history() == []
 
 
+@pytest.mark.parametrize("uid", ["a/b", "__x__", "x" * 1501])
+def test_set_user_role_문서_ID로_쓸_수_없는_uid는_거부(repo, uid):
+    with pytest.raises(InvalidValueError):
+        repo.set_user_role(uid, email="a@x.com", role="reviewer", actor_uid="u-admin")
+    assert repo.list_role_history() == []
+
+
 def test_list_role_history는_최신이_먼저이고_limit을_지킨다(repo):
     repo.set_user_role("u1", email="a@x.com", role="uploader", actor_uid="u-admin")
     tick()

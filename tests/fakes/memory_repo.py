@@ -126,7 +126,7 @@ class InMemoryRepo:
 
     def set_user_role(self, uid: str, *, email: str, role: str, actor_uid: str) -> UserRecord:
         # 먼저 모두 검사하고, 통과한 뒤에만 저장한다.
-        require_text(uid, "uid")
+        require_doc_id(uid, "uid")
         require_text(email, "email")
         require_role(role)
         require_text(actor_uid, "actor_uid")

@@ -106,3 +106,23 @@ def test_관리자가_바꾼_역할은_다음_로그인부터_반영된다(repo)
     at.text_input[1].input("pw")
     at.button[0].click().run()
     assert at.session_state["auth_role"] == "reviewer"
+
+
+def test_로그인_중에_강등된_관리자는_역할_관리에서_막히고_세션이_고쳐진다(repo, monkeypatch):
+    from app.services import user_admin
+
+    repo.put_user(UID, EMAIL, "admin")
+    repo.put_user("uid-2", "other@example.com", "admin")
+    monkeypatch.setattr(user_admin, "lookup_uid_by_email", lambda email: {"other@example.com": "uid-2"}[email])
+    at = open_user_page(login())
+
+    repo.set_user_role(UID, email=EMAIL, role="reviewer", actor_uid="uid-2")  # 다른 관리자가 나를 강등
+
+    at.text_input[0].input("other@example.com")
+    at.selectbox[0].set_value("uploader")
+    next(b for b in at.button if b.label == "역할 지정").click().run()
+
+    assert not at.exception
+    assert any("역할이 바뀌었습니다" in w.value for w in at.warning)
+    assert at.session_state["auth_role"] == "reviewer"
+    assert repo.get_user("uid-2").role == "admin"  # 바뀌지 않았다

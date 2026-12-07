@@ -62,6 +62,11 @@ def get_current_role() -> str | None:
     return st.session_state.get(_ROLE_KEY)
 
 
+def set_current_role(role: str | None) -> None:
+    """세션의 역할만 고친다. 로그인 중에 역할이 바뀐 것을 알게 되었을 때 쓴다."""
+    st.session_state[_ROLE_KEY] = role
+
+
 def get_role_error() -> str | None:
     return st.session_state.get(_ROLE_ERROR_KEY)
 

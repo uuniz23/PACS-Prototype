@@ -304,7 +304,7 @@ class FirestoreRepo:
         return [_user(snap.to_dict()) for snap in query.stream()]
 
     def set_user_role(self, uid: str, *, email: str, role: str, actor_uid: str) -> UserRecord:
-        require_text(uid, "uid")
+        require_doc_id(uid, "uid")
         require_text(email, "email")
         require_role(role)
         require_text(actor_uid, "actor_uid")
