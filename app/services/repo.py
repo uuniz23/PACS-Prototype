@@ -164,6 +164,19 @@ class HistoryRecord:
     created_at: datetime
 
 
+@dataclass(frozen=True)
+class RoleChangeRecord:
+    """역할 변경 기록 한 줄(누가 언제 누구의 역할을 무엇에서 무엇으로 바꿨나)."""
+
+    change_id: str
+    uid: str  # 역할이 바뀐 사용자
+    email: str
+    from_role: str | None  # 이전 역할(처음 지정이면 None)
+    to_role: str
+    actor_uid: str  # 바꾼 사람
+    created_at: datetime
+
+
 # ---------------------------------------------------------------- 도구 함수 (두 구현이 같이 쓴다)
 
 
@@ -307,6 +320,19 @@ class Repo(Protocol):
 
     def list_users(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[UserRecord]:
         """email 오름차순."""
+        ...
+
+    def set_user_role(self, uid: str, *, email: str, role: str, actor_uid: str) -> UserRecord:
+        """역할 관리 화면용. `put_user`처럼 만들거나 고치고, 역할이 바뀌면 role_history에 한 줄 남긴다.
+
+        - 사용자 문서와 기록은 함께 성공하거나 함께 실패한다.
+        - 역할이 그대로면(email만 바뀌어도) 기록을 남기지 않는다.
+        - "마지막 관리자" 같은 규칙 검사는 하지 않는다. 그것은 서비스(user_admin)의 일이다.
+        """
+        ...
+
+    def list_role_history(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[RoleChangeRecord]:
+        """created_at 내림차순(최신이 먼저)."""
         ...
 
     # ---- cases

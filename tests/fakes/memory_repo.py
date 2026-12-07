@@ -24,6 +24,7 @@ from app.services.repo import (
     InvalidValueError,
     NoteRecord,
     NotFoundError,
+    RoleChangeRecord,
     RunRecord,
     STATUS_RECEIVED,
     UserRecord,
@@ -57,6 +58,7 @@ class InMemoryRepo:
         self._runs: dict[str, RunRecord] = {}
         self._notes: dict[str, NoteRecord] = {}
         self._history: list[HistoryRecord] = []
+        self._role_history: list[RoleChangeRecord] = []
         self._order: dict[str, int] = {}  # id -> 만든 순서
 
     # ------------------------------------------------------------ 내부 도구
@@ -121,6 +123,38 @@ class InMemoryRepo:
     def list_users(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[UserRecord]:
         require_limit(limit)
         return [self._out(u) for u in sorted(self._users.values(), key=lambda u: (u.email, u.uid))[:limit]]
+
+    def set_user_role(self, uid: str, *, email: str, role: str, actor_uid: str) -> UserRecord:
+        # 먼저 모두 검사하고, 통과한 뒤에만 저장한다.
+        require_doc_id(uid, "uid")
+        require_text(email, "email")
+        require_role(role)
+        require_text(actor_uid, "actor_uid")
+        old = self._users.get(uid)
+        now = self._clock()
+        record = UserRecord(uid=uid, email=email, role=role, created_at=old.created_at if old else now)
+        self._users[uid] = record
+        if old is None:
+            self._stamp(uid)
+        from_role = old.role if old else None
+        if from_role != role:
+            self._role_history.append(
+                RoleChangeRecord(
+                    change_id=new_id(),
+                    uid=uid,
+                    email=email,
+                    from_role=from_role,
+                    to_role=role,
+                    actor_uid=actor_uid,
+                    created_at=now,
+                )
+            )
+        return self._out(record)
+
+    def list_role_history(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[RoleChangeRecord]:
+        require_limit(limit)
+        # 쌓인 순서가 곧 시간 순서다. 최신이 먼저.
+        return [self._out(r) for r in reversed(self._role_history)][:limit]
 
     # ------------------------------------------------------------ cases
 

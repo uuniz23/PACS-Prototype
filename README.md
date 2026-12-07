@@ -13,8 +13,9 @@ PACS-Prototype/
 ├── app/
 │   ├── components/           사이드바, 로그인 세션, 준비 중 표시
 │   ├── pages/                화면 (구현 전 화면은 '준비 중'으로 표시)
-│   ├── services/             로그인(auth) 등 외부 서비스 호출
+│   ├── services/             로그인(auth), 저장소(Repo), 권한(permissions) 등
 │   └── core/                 순수 계산 함수 (DICOM, windowing 등)
+├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정)
 ├── tests/                    pytest 테스트
 ├── .streamlit/
 │   ├── config.toml           테마·서버 설정
@@ -75,6 +76,22 @@ Windows는 가상환경 폴더가 `bin`이 아니라 `Scripts`입니다. 사용�
 - 실제 키 값은 이 저장소에 없습니다. 값은 **팀장에게 직접 받아** `.streamlit/secrets.toml`에 저장합니다.
 - 필요한 키 이름은 `.streamlit/secrets.toml.example`을 참고합니다.
 - `secrets.toml`, 서비스 계정 JSON, 비밀번호는 커밋·Issue·PR·단체방에 올리지 않습니다.
+- 평소 `pytest`는 Firebase에 연결하지 않습니다(가짜 저장소 사용). 진짜 Firestore로 저장소 코드를 확인하려면 키가 있는 PC에서
+  `RUN_FIRESTORE_TESTS=1`을 켜고 `python -m pytest tests/test_repo_contract.py`를 실행합니다.
+  이 테스트는 `test_`로 시작하는 임시 컬렉션에만 쓰고 끝나면 지웁니다. (PowerShell: `$env:RUN_FIRESTORE_TESTS=1`)
+## 역할 지정
+
+역할은 관리자(admin), 검토자(reviewer), 등록자(uploader) 세 가지이며 Firestore `users` 문서에 저장됩니다.
+역할이 지정되지 않은 계정은 로그인은 되지만 아무 기능도 쓸 수 없습니다. 권한은 `design.md` 6절을 따릅니다.
+
+1. 계정은 Firebase 콘솔의 Authentication에서 먼저 만듭니다.
+2. **처음 관리자 한 명**은 키가 있는 PC에서 스크립트로 지정합니다.
+   ```bash
+   python scripts/set_role.py --email admin@example.com --role admin
+   ```
+3. 그 뒤로는 관리자가 앱의 "👤 사용자" 화면에서 이메일과 역할을 골라 지정·변경합니다.
+   바꾼 기록(누가, 언제)은 같은 화면에 남고, 바뀐 역할은 그 사용자의 **다음 로그인부터** 반영됩니다.
+4. 마지막 관리자의 역할은 바꿀 수 없습니다(관리자가 한 명도 없게 되는 것을 막기 위해).
 
 ## 협업 규칙
 

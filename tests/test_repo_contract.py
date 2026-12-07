@@ -173,6 +173,67 @@ def test_limit이_잘못되면_거부(repo, limit):
         repo.list_users(limit=limit)
 
 
+def test_set_user_role_처음_지정은_만들고_기록한다(repo):
+    saved = repo.set_user_role("u1", email="a@x.com", role="reviewer", actor_uid="u-admin")
+    assert (saved.uid, saved.email, saved.role) == ("u1", "a@x.com", "reviewer")
+    assert repo.get_user("u1") == saved
+    [log] = repo.list_role_history()
+    assert (log.uid, log.email, log.from_role, log.to_role, log.actor_uid) == ("u1", "a@x.com", None, "reviewer", "u-admin")
+    assert log.created_at.tzinfo is not None
+
+
+def test_set_user_role_변경은_이전_역할을_기록하고_created_at은_유지된다(repo):
+    first = repo.put_user("u1", "a@x.com", "uploader")
+    tick()
+    saved = repo.set_user_role("u1", email="a@x.com", role="admin", actor_uid="u-admin")
+    assert saved.role == "admin" and saved.created_at == first.created_at
+    [log] = repo.list_role_history()
+    assert (log.from_role, log.to_role) == ("uploader", "admin")
+
+
+def test_set_user_role_역할이_같으면_기록하지_않는다(repo):
+    repo.set_user_role("u1", email="a@x.com", role="reviewer", actor_uid="u-admin")
+    repo.set_user_role("u1", email="b@x.com", role="reviewer", actor_uid="u-admin")
+    assert repo.get_user("u1").email == "b@x.com"
+    assert len(repo.list_role_history()) == 1
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"role": "superuser"},
+        {"email": ""},
+        {"actor_uid": ""},
+        {"actor_uid": "  "},
+    ],
+)
+def test_set_user_role_잘못된_값은_거부하고_아무것도_바꾸지_않는다(repo, kw):
+    args = {"email": "a@x.com", "role": "reviewer", "actor_uid": "u-admin", **kw}
+    with pytest.raises(InvalidValueError):
+        repo.set_user_role("u1", **args)
+    assert repo.get_user("u1") is None
+    assert repo.list_role_history() == []
+
+
+@pytest.mark.parametrize("uid", ["a/b", "__x__", "x" * 1501])
+def test_set_user_role_문서_ID로_쓸_수_없는_uid는_거부(repo, uid):
+    with pytest.raises(InvalidValueError):
+        repo.set_user_role(uid, email="a@x.com", role="reviewer", actor_uid="u-admin")
+    assert repo.list_role_history() == []
+
+
+def test_list_role_history는_최신이_먼저이고_limit을_지킨다(repo):
+    repo.set_user_role("u1", email="a@x.com", role="uploader", actor_uid="u-admin")
+    tick()
+    repo.set_user_role("u1", email="a@x.com", role="reviewer", actor_uid="u-admin")
+    tick()
+    repo.set_user_role("u1", email="a@x.com", role="admin", actor_uid="u-admin")
+    assert [c.to_role for c in repo.list_role_history()] == ["admin", "reviewer", "uploader"]
+    assert [c.to_role for c in repo.list_role_history(limit=2)] == ["admin", "reviewer"]
+    with pytest.raises(InvalidValueError):
+        repo.list_role_history(limit=0)
+
+
 # ---------------------------------------------------------------- cases
 
 
