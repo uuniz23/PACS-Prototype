@@ -141,6 +141,10 @@ class FakeQuery:
             raise FakeFirestoreError("where(filter=FieldFilter(...)) 형태만 사용합니다(위치 인자 방식은 경고 대상).")
         if filter.op_string != "==":
             raise FakeFirestoreError("이 가짜는 == 조건만 지원합니다.")
+        if isinstance(filter.value, str) and len(filter.value.encode("utf-8")) >= 1500:
+            # 진짜 Firestore: InvalidArgument 400 "value for <field> is too large to be used in a query"
+            # 정확히 1500바이트인 값도 거부되는 것을 확인했다(한계는 그보다 조금 낮은 것으로 보인다).
+            raise FakeFirestoreError(f"value for {filter.field_path} is too large to be used in a query")
         return self._clone(filters=self._filters + (filter,))
 
     def order_by(self, field_path: str, direction: str = "ASCENDING") -> "FakeQuery":
@@ -183,7 +187,13 @@ class FakeCollection(FakeQuery):
         super().__init__(db, name)
 
     def document(self, doc_id: str | None = None) -> FakeDocumentReference:
-        return FakeDocumentReference(self._db, self._collection, doc_id or uuid.uuid4().hex[:20])
+        if doc_id is None:
+            doc_id = uuid.uuid4().hex[:20]  # 진짜도 None이면 자동 ID
+        # 진짜 SDK: 문서 ID에 '/'가 들어 있으면 경로로 해석한다. 'a/b'는 ValueError(문서 경로는 짝수 구간),
+        # 'a/b/c'는 cases/a/b/c, 즉 하위 컬렉션의 다른 문서를 가리킨다. 빈 ID도 오류다.
+        if not isinstance(doc_id, str) or doc_id == "" or "/" in doc_id:
+            raise FakeFirestoreError(f"문서 ID가 올바르지 않습니다(빈 값이거나 '/' 포함): {doc_id!r}")
+        return FakeDocumentReference(self._db, self._collection, doc_id)
 
 
 class _Writes:

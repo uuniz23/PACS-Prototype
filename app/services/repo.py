@@ -22,6 +22,9 @@
 - `created_at`/`updated_at`은 Repo가 UTC(시간대 정보 있는 datetime)로 채운다.
 - `get_*`는 없으면 `None`을 돌려준다. 수정·삭제처럼 대상이 꼭 있어야 하는 호출과,
   부모가 있어야 하는 `add_*`(없는 case_id에 영상 추가 등)는 `NotFoundError`를 낸다.
+- 문서 ID로 쓸 수 없는 값(빈 문자열, `/` 포함 등, `is_valid_id` 참고)은 "존재하지 않는 ID"로 다룬다:
+  `get_*`는 `None`, 목록은 빈 목록, 수정·삭제와 부모가 필요한 `add_*`는 `NotFoundError`.
+  `put_user`처럼 ID를 새로 만드는 호출만 `InvalidValueError`.
 - 돌려받은 레코드를 바꿔도(특히 dict 필드) 저장된 값은 바뀌지 않는다.
 - 목록 정렬은 메서드마다 아래에 적었다. 같은 시각이면 먼저 만든 쪽이 앞/뒤에 온다는 것까지는 보장하지 않는다.
 - 좌표(`x`,`y`,`width`,`height`)는 **원본 영상의 픽셀 좌표**다(design.md 3절).
@@ -189,11 +192,56 @@ def utcnow() -> datetime:
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
+def is_valid_id(value: object) -> bool:
+    """Firestore 문서 ID로 쓸 수 있는 값인가. 쓸 수 없는 ID는 "존재하지 않는 ID"로 다룬다.
+
+    - 빈 문자열, `.`, `..`은 안 된다.
+    - `/`가 들어 있으면 안 된다. Firestore는 ID의 `/`를 경로 구분자로 해석해서, `a/b`는 오류가 나고
+      `a/b/c`는 하위 컬렉션의 다른 문서를 읽는다. 화면에서 ID를 입력값으로 받을 수 있으므로 막는다.
+    - `__x__`처럼 앞뒤가 밑줄 두 개인 값은 Firestore 예약 이름이라 안 된다.
+    - 길이는 1500바이트 이하.
+    """
+    if not isinstance(value, str) or value in ("", ".", ".."):
+        return False
+    if "/" in value or (value.startswith("__") and value.endswith("__")):
+        return False
+    return len(value.encode("utf-8")) <= 1500
+
+
+def require_doc_id(value: object, name: str) -> str:
+    """문서 ID로 쓸 수 있는 값이어야 한다(만들거나 저장할 때 사용)."""
+    if not is_valid_id(value):
+        raise InvalidValueError(f"{name}은(는) 문서 ID로 쓸 수 없는 값입니다(빈 값, '/' 포함 등): {value!r}")
+    return value  # type: ignore[return-value]
+
+
 def require_text(value: object, name: str) -> str:
     """비어 있지 않은 문자열이어야 한다. 앞뒤 공백은 그대로 둔다(없애지 않는다)."""
     if not isinstance(value, str) or not value.strip():
         raise InvalidValueError(f"{name}은(는) 비어 있지 않은 문자열이어야 합니다.")
     return value
+
+
+# Firestore는 where(==)에 쓰는 값이 너무 길면 질의를 거부한다
+# ("value for ... is too large to be used in a query"). 문서에 적힌 색인 값 한도는 1500바이트지만,
+# 실제로는 정확히 1500바이트인 값도 거부되었다(진짜 Firestore 테스트로 확인). 정확한 한계를 모르므로
+# 넉넉한 값으로 제한한다. 저장은 되는데 찾을 수 없는 값이 생기지 않도록, 질의 조건으로 쓰는 필드
+# (registrant_uid, assignee_uid, run_key)는 저장할 때부터 이 길이로 제한한다.
+# (Firebase Auth uid는 최대 128자이고 ID는 uuid 32자라 실제 사용에는 영향이 없다.)
+MAX_QUERY_BYTES = 1000
+
+
+def fits_query(value: object) -> bool:
+    """질의 조건(where ==)에 쓸 수 있는 길이의 문자열인가."""
+    return isinstance(value, str) and len(value.encode("utf-8")) <= MAX_QUERY_BYTES
+
+
+def require_query_text(value: object, name: str) -> str:
+    """비어 있지 않고, 질의 조건으로 쓸 수 있는 길이(1500바이트 이하)여야 한다."""
+    text = require_text(value, name)
+    if not fits_query(text):
+        raise InvalidValueError(f"{name}은(는) {MAX_QUERY_BYTES}바이트 이하여야 합니다.")
+    return text
 
 
 def require_role(role: object) -> str:
