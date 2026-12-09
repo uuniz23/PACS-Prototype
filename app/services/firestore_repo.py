@@ -22,9 +22,9 @@
 2. **한 번에 가져오는 문서 수에 상한이 있다**(`SCAN_LIMIT`). 무료 요금제 읽기 한도 때문이다.
    한 케이스의 영상·메모, 한 영상의 박스·실행 기록이 이 수를 넘기는 일은 이 프로젝트 규모에서
    없다고 보고, 넘기면 오래된 문서가 빠질 수 있다.
-3. **원자성**: 케이스 등록(케이스 + history)은 batch, 상태 변경(케이스 + history)과
-   역할 변경(사용자 + role_history)은 transaction으로 쓴다. 나머지는 문서 하나를 쓰거나 "부모 확인 → 쓰기" 순서이며, 케이스·영상은 지우지
-   않으므로 이 정도로 충분하다.
+3. **원자성**: 케이스 등록(케이스 + history)은 batch, 상태 변경(케이스 + history),
+   역할 변경(사용자 + role_history), 영상 등록(케이스 확인 + 같은 ID 없음 확인)은 transaction으로 쓴다.
+   나머지는 문서 하나를 쓰거나 "부모 확인 → 쓰기" 순서이며, 케이스·영상은 지우지 않으므로 이 정도로 충분하다.
 4. 시각은 서버 시각이 아니라 이 프로세스의 UTC 시각을 쓴다(`InMemoryRepo`와 같은 규칙).
 5. `firebase_admin`·`google.cloud`는 이 파일에서 **import하지 않는다.** 필요한 두 가지
    (`FieldFilter`, `transactional`)만 처음 쓸 때 불러온다. 그래서 SDK가 없는 환경에서도
@@ -458,15 +458,21 @@ class FirestoreRepo:
         size_bytes: int,
         sha256: str,
         uploader_uid: str,
+        image_id: str | None = None,
     ) -> ImageRecord:
         require_rel_path(rel_path, "rel_path")
         require_text(fmt, "fmt")
         require_size(size_bytes)
         require_sha256(sha256)
         require_text(uploader_uid, "uploader_uid")
-        self._need("cases", case_id, "case_id")
+        if image_id is not None:
+            require_doc_id(image_id, "image_id")
+        if not is_valid_id(case_id):
+            raise NotFoundError(f"case_id를 찾을 수 없습니다: {case_id!r}")
+        case_ref = self._doc("cases", case_id)
+        image_ref = self._doc("images", image_id or new_id())
         data = {
-            "image_id": new_id(),
+            "image_id": image_ref.id,
             "case_id": case_id,
             "rel_path": rel_path,
             "fmt": fmt,
@@ -475,7 +481,18 @@ class FirestoreRepo:
             "uploader_uid": uploader_uid,
             "created_at": utcnow(),
         }
-        self._doc("images", data["image_id"]).set(data)
+
+        # 케이스 확인과 "같은 image_id가 없을 때만 저장"을 한 transaction에서 한다.
+        # 두 사람이 같은 ID로 동시에 저장해도 하나만 성공한다.
+        @self._sdk().transactional
+        def run(transaction) -> None:
+            if not case_ref.get(transaction=transaction).exists:
+                raise NotFoundError(f"case_id를 찾을 수 없습니다: {case_id!r}")
+            if image_ref.get(transaction=transaction).exists:
+                raise ConflictError(f"이미 있는 image_id입니다: {image_ref.id!r}")
+            transaction.set(image_ref, data)
+
+        run(self._db.transaction())
         return _image(data)
 
     def get_image(self, image_id: str) -> ImageRecord | None:
