@@ -19,6 +19,8 @@
 ## 공통 규칙 (모든 구현이 같아야 한다. tests/test_repo_contract.py가 확인한다)
 
 - ID(`case_id` 등)는 Repo가 만든다. 호출하는 쪽이 정하지 않는다.
+  예외: `add_image`는 `image_id`를 받을 수 있다. 파일 경로(`<case_id>/<image_id>/original.dcm`)를
+  정하려면 문서를 저장하기 전에 image_id를 알아야 하기 때문이다. 이미 있는 ID면 `ConflictError`.
 - `created_at`/`updated_at`은 Repo가 UTC(시간대 정보 있는 datetime)로 채운다.
 - `get_*`는 없으면 `None`을 돌려준다. 수정·삭제처럼 대상이 꼭 있어야 하는 호출과,
   부모가 있어야 하는 `add_*`(없는 case_id에 영상 추가 등)는 `NotFoundError`를 낸다.
@@ -387,7 +389,15 @@ class Repo(Protocol):
         size_bytes: int,
         sha256: str,
         uploader_uid: str,
-    ) -> ImageRecord: ...
+        image_id: str | None = None,
+    ) -> ImageRecord:
+        """영상 문서를 저장한다(파일 자체가 아니라 경로 문자열만).
+
+        - `image_id`를 생략하면 Repo가 만든다. 주면 그 ID로 저장한다(파일을 먼저 저장하는 업로드용).
+        - 문서 ID로 쓸 수 없는 `image_id`는 `InvalidValueError`, 이미 있는 `image_id`는 `ConflictError`.
+          어느 경우든 아무것도 저장하지 않는다.
+        """
+        ...
 
     def get_image(self, image_id: str) -> ImageRecord | None: ...
 
