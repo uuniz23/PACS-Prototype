@@ -448,6 +448,50 @@ def test_없는_케이스에_영상을_못_붙인다(repo):
         repo.add_image(case_id="nope", rel_path="a/b.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u")
 
 
+def test_image_id를_주면_그_ID로_저장한다(repo, case):
+    img = repo.add_image(
+        case_id=case.case_id,
+        rel_path=f"{case.case_id}/img-fixed/original.dcm",
+        fmt="dicom",
+        size_bytes=1,
+        sha256=SHA,
+        uploader_uid="u",
+        image_id="img-fixed",
+    )
+    assert img.image_id == "img-fixed"
+    assert repo.get_image("img-fixed") == img
+
+
+def test_이미_있는_image_id는_거부하고_원래_문서를_그대로_둔다(repo, case):
+    first = repo.add_image(
+        case_id=case.case_id, rel_path="c/1.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u", image_id="dup"
+    )
+    with pytest.raises(ConflictError):
+        repo.add_image(
+            case_id=case.case_id, rel_path="c/2.dcm", fmt="dicom", size_bytes=2, sha256="b" * 64, uploader_uid="x",
+            image_id="dup",
+        )
+    assert repo.get_image("dup") == first
+    assert len(repo.list_images(case.case_id)) == 1
+
+
+@pytest.mark.parametrize("bad", ["", "a/b", "..", "__x__", 5])
+def test_문서_ID로_쓸_수_없는_image_id는_거부(repo, case, bad):
+    with pytest.raises(InvalidValueError):
+        repo.add_image(
+            case_id=case.case_id, rel_path="c/1.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u", image_id=bad
+        )
+    assert repo.list_images(case.case_id) == []
+
+
+def test_없는_케이스면_image_id를_줘도_저장하지_않는다(repo):
+    with pytest.raises(NotFoundError):
+        repo.add_image(
+            case_id="nope", rel_path="c/1.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u", image_id="i-x"
+        )
+    assert repo.get_image("i-x") is None
+
+
 @pytest.mark.parametrize(
     "bad_path",
     ["", "/etc/passwd", "../x.dcm", "a/../../x.dcm", "a//b.dcm", "./a.dcm", "a/./b.dcm", "C:/x.dcm", "a\\b.dcm", "a/b/"],
