@@ -13,8 +13,8 @@ PACS-Prototype/
 ├── app/
 │   ├── components/           사이드바, 로그인 세션, 준비 중 표시
 │   ├── pages/                화면 (구현 전 화면은 '준비 중'으로 표시)
-│   ├── services/             로그인(auth), 저장소(Repo), 권한(permissions) 등
-│   └── core/                 순수 계산 함수 (DICOM, windowing 등)
+│   ├── services/             로그인(auth), 저장소(Repo), 권한(permissions), 케이스·영상 업로드, 파일 저장(storage) 등
+│   └── core/                 순수 계산 함수 (DICOM, windowing, 케이스 목록 거르기 등)
 ├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정)
 ├── tests/                    pytest 테스트
 ├── .streamlit/
@@ -84,6 +84,24 @@ Windows는 가상환경 폴더가 `bin`이 아니라 `Scripts`입니다. 사용�
 - 평소 `pytest`는 Firebase에 연결하지 않습니다(가짜 저장소 사용). 진짜 Firestore로 저장소 코드를 확인하려면 키가 있는 PC에서
   `RUN_FIRESTORE_TESTS=1`을 켜고 `python -m pytest tests/test_repo_contract.py`를 실행합니다.
   이 테스트는 `test_`로 시작하는 임시 컬렉션에만 쓰고 끝나면 지웁니다. (PowerShell: `$env:RUN_FIRESTORE_TESTS=1`)
+## 영상 저장 위치 (업로드)
+
+업로드한 DICOM은 Firebase가 아니라 **서버 디스크**에 저장하고, Firestore `images`에는 저장 루트 기준 상대 경로와
+크기, sha256만 저장합니다(`design.md` 4절). 저장 위치와 크기 상한은 `.streamlit/secrets.toml`의 `[storage]`로 정합니다.
+
+```toml
+[storage]
+root_dir = "data/uploads"   # 로컬 예. data/는 .gitignore 대상이라 커밋되지 않습니다
+max_file_mb = 5             # 한 파일 최대 크기(MB). RSNA 파일은 최대 185KB(200장 측정)
+max_total_gb = 1            # 저장 루트 전체 용량 상한(GB). 중간 크기(128KB)로 약 8,000장
+```
+
+- `[storage]`가 없으면 위 기본값으로 동작합니다.
+- 서버에서는 저장소 폴더(`~/PACS-Prototype`) **밖**을 지정합니다. 예: `root_dir = "~/pacs-data/uploads"`
+  (저장소 폴더 안에 두면 `git pull`·재배포 때 실수로 지워지거나 섞일 수 있습니다.)
+- 파일은 `<case_id>/<image_id>/original.dcm`에 저장되고 덮어쓰지 않습니다. 처리 결과는 같은 폴더의 `results/` 아래에 둡니다.
+- `max_file_mb`를 바꾸면 `.streamlit/config.toml`의 `maxUploadSize`(브라우저 업로드 한도, MB)도 같은 값으로 맞춥니다.
+
 ## 역할 지정
 
 역할은 관리자(admin), 검토자(reviewer), 등록자(uploader) 세 가지이며 Firestore `users` 문서에 저장됩니다.
