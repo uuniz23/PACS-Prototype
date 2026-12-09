@@ -1,0 +1,169 @@
+"""케이스 등록·목록 화면 테스트 (Streamlit AppTest).
+
+로그인(requests.post)과 저장소(get_repo)를 가짜로 바꾸고, 파일 저장 루트는 임시 폴더를 쓴다.
+AppTest는 파일 선택(file_uploader)과 표 행 선택을 흉내 내지 못한다. 업로드 자체는 tests/test_images.py가
+서비스 함수로 확인하고, 여기서는 화면이 역할에 맞게 그려지고 등록·검색이 되는지 본다.
+"""
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from app.pages import case as case_page
+from app.services import auth, firebase_client
+from app.services.repo import STATUS_ASSIGNED
+from tests.fakes.memory_repo import InMemoryRepo
+
+UID = "uid-1"
+EMAIL = "me@example.com"
+
+
+class FakeResponse:
+    status_code = 200
+
+    def json(self):
+        return {"localId": UID, "email": EMAIL, "idToken": "t", "refreshToken": "r", "expiresIn": "3600"}
+
+
+@pytest.fixture(autouse=True)
+def fake_login(monkeypatch):
+    monkeypatch.setattr(auth.requests, "post", lambda *a, **kw: FakeResponse())
+
+
+@pytest.fixture
+def repo(monkeypatch):
+    r = InMemoryRepo()
+    monkeypatch.setattr(firebase_client, "get_repo", lambda secrets=None: r)
+    return r
+
+
+def login_as(repo, tmp_path, role):
+    if role is not None:
+        repo.put_user(UID, EMAIL, role)
+    at = AppTest.from_file("../streamlit_app.py", default_timeout=30)
+    at.secrets["firebase"] = {"api_key": "test-api-key"}
+    at.secrets["storage"] = {"root_dir": str(tmp_path / "uploads")}
+    at.run()
+    at.text_input[0].input(EMAIL)
+    at.text_input[1].input("pw")
+    at.button[0].click().run()
+    assert not at.exception
+    return at
+
+
+def main_buttons(at, label):
+    """사이드바(로그아웃 등)를 뺀 본문 버튼 중 label인 것."""
+    return [b for b in at.main.button if b.label == label]
+
+
+def open_menu(at, name):
+    at.sidebar.radio[0].set_value(name).run()
+    assert not at.exception, at.exception
+    return at
+
+
+def test_상세_뷰어_메뉴_이름이_라우트와_같다():
+    import streamlit_app
+
+    assert case_page.VIEWER_PAGE in streamlit_app.ROUTES
+
+
+# ---------------------------------------------------------------- 등록 화면
+
+
+@pytest.mark.parametrize("role", ["uploader", "admin"])
+def test_등록자와_관리자는_화면에서_케이스를_등록한다(repo, tmp_path, role):
+    at = open_menu(login_as(repo, tmp_path, role), "➕ 케이스 등록")
+    at.selectbox[0].set_value("chest_xray_pa")
+    main_buttons(at, "등록")[0].click().run()
+    assert not at.exception
+
+    cases = repo.list_cases()
+    assert len(cases) == 1 and cases[0].registrant_uid == UID
+    assert any("등록했습니다" in s.value for s in at.success)
+    assert any(cases[0].case_id in c.value for c in at.code)
+    # 방금 등록한 케이스가 업로드 칸에 골라져 있다
+    assert at.selectbox[1].value == cases[0].case_id
+
+
+def test_검사_구분을_고르지_않으면_이유를_보여_준다(repo, tmp_path):
+    at = open_menu(login_as(repo, tmp_path, "uploader"), "➕ 케이스 등록")
+    main_buttons(at, "등록")[0].click().run()
+    assert any("검사 구분" in e.value for e in at.error)
+    assert repo.list_cases() == []
+
+
+def test_검토자에게는_등록_폼_대신_안내가_보인다(repo, tmp_path):
+    at = open_menu(login_as(repo, tmp_path, "reviewer"), "➕ 케이스 등록")
+    assert any("관리자와 등록자만" in i.value for i in at.info)
+    assert not main_buttons(at, "등록")
+
+
+def test_역할이_없으면_등록도_업로드도_안내만_보인다(repo, tmp_path):
+    at = open_menu(login_as(repo, tmp_path, None), "➕ 케이스 등록")
+    assert len(at.info) >= 2
+    assert not at.main.button
+
+
+# ---------------------------------------------------------------- 목록 화면
+
+
+@pytest.fixture
+def three_cases(repo):
+    """내가 등록한 것 2건(하나는 r1 담당, AP), 다른 사람이 등록한 것 1건."""
+    mine_pa = repo.create_case(exam_type="chest_xray_pa", registrant_uid=UID)
+    mine_ap = repo.create_case(exam_type="chest_xray_ap", registrant_uid=UID)
+    other = repo.create_case(exam_type="chest_xray_pa", registrant_uid="someone-else")
+    repo.change_status(mine_ap.case_id, to_status=STATUS_ASSIGNED, actor_uid="a", event="assign", assignee_uid="r1")
+    return mine_pa, mine_ap, other
+
+
+def table_ids(at):
+    return set(at.dataframe[0].value["케이스 ID"])
+
+
+def test_관리자는_전체를_본다(repo, tmp_path, three_cases):
+    at = open_menu(login_as(repo, tmp_path, "admin"), "📁 케이스 목록")
+    assert table_ids(at) == {c.case_id for c in three_cases}
+
+
+def test_등록자는_자기가_등록한_것만_본다(repo, tmp_path, three_cases):
+    mine_pa, mine_ap, _ = three_cases
+    at = open_menu(login_as(repo, tmp_path, "uploader"), "📁 케이스 목록")
+    assert table_ids(at) == {mine_pa.case_id, mine_ap.case_id}
+    df = at.dataframe[0].value.set_index("케이스 ID")
+    assert df.loc[mine_ap.case_id, "상태"] == "배정"  # 상태는 한국어로
+    assert df.loc[mine_pa.case_id, "담당자"] == "미배정"
+
+
+def test_필터로_원하는_케이스만_남는다(repo, tmp_path, three_cases):
+    mine_pa, mine_ap, other = three_cases
+    at = open_menu(login_as(repo, tmp_path, "admin"), "📁 케이스 목록")
+
+    at.selectbox[0].set_value("chest_xray_ap").run()  # 검사 구분
+    assert table_ids(at) == {mine_ap.case_id}
+
+    at.selectbox[0].set_value(None)
+    at.selectbox[1].set_value("received").run()  # 상태: 접수
+    assert table_ids(at) == {mine_pa.case_id, other.case_id}
+
+
+def test_케이스_ID로_찾는다(repo, tmp_path, three_cases):
+    _, mine_ap, _ = three_cases
+    at = open_menu(login_as(repo, tmp_path, "admin"), "📁 케이스 목록")
+    at.text_input[0].input(mine_ap.case_id).run()
+    assert table_ids(at) == {mine_ap.case_id}
+
+    at.text_input[0].input("없는-ID").run()
+    assert any("없습니다" in i.value for i in at.info)
+
+
+def test_볼_권한이_없는_케이스는_ID로도_못_본다(repo, tmp_path, three_cases):
+    other = three_cases[2]
+    at = open_menu(login_as(repo, tmp_path, "uploader"), "📁 케이스 목록")
+    at.text_input[0].input(other.case_id).run()
+    assert at.error and not at.dataframe
+
+
+def test_역할이_없으면_목록_대신_안내(repo, tmp_path, three_cases):
+    at = open_menu(login_as(repo, tmp_path, None), "📁 케이스 목록")
+    assert at.warning and not at.dataframe
