@@ -248,15 +248,22 @@ class InMemoryRepo:
         size_bytes: int,
         sha256: str,
         uploader_uid: str,
+        image_id: str | None = None,
     ) -> ImageRecord:
         require_rel_path(rel_path, "rel_path")
         require_text(fmt, "fmt")
         require_size(size_bytes)
         require_sha256(sha256)
         require_text(uploader_uid, "uploader_uid")
+        if image_id is not None:
+            require_doc_id(image_id, "image_id")
         self._need_case(case_id)
+        if image_id is None:
+            image_id = new_id()
+        elif image_id in self._images:
+            raise ConflictError(f"이미 있는 image_id입니다: {image_id!r}")
         image = ImageRecord(
-            image_id=new_id(),
+            image_id=image_id,
             case_id=case_id,
             rel_path=rel_path,
             fmt=fmt,
