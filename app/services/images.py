@@ -6,6 +6,9 @@
     3. image_id를 만들고 파일 저장 (`<case_id>/<image_id>/original.dcm`)
     4. `repo.add_image()`로 문서 저장 → 실패하면 3에서 저장한 파일을 지운다
 
+디스크 오류(권한, 잘못된 저장 루트, 디스크 가득 참)는 `FileStorage`가 `StorageError`로 바꿔 주므로,
+이 파일의 함수는 화면에 보여 줄 수 있는 `ImageError`만 낸다(권한 없음은 `PermissionDenied`).
+
 DICOM 메타정보는 검증과 화면 표시에만 쓰고 DB에 저장하지 않는다.
 이 파일은 streamlit을 import하지 않는다. 저장소(FileStorage)는 인자로 받는다.
 """
@@ -52,6 +55,14 @@ def _get_case_or_error(repo: Repo, case_id: str):
     if case is None:
         raise ImageError("케이스를 찾을 수 없습니다.")
     return case
+
+
+def _discard_file(storage: FileStorage, rel_path: str) -> None:
+    """업로드를 취소하며 방금 저장한 파일을 지운다. 지우지 못해도 원래 오류를 가리지 않도록 넘어간다."""
+    try:
+        storage.delete(rel_path)
+    except StorageError:
+        pass
 
 
 def upload_image(
@@ -105,7 +116,7 @@ def upload_image(
             image_id=image_id,
         )
     except BaseException as exc:
-        storage.delete(saved.rel_path)
+        _discard_file(storage, saved.rel_path)
         if isinstance(exc, Exception):
             raise ImageError("영상 정보를 저장하지 못해 업로드를 취소했습니다. 잠시 후 다시 시도해 주세요.") from exc
         raise
