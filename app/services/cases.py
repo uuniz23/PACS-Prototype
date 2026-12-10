@@ -1,15 +1,29 @@
 """케이스 등록·목록·찾기 서비스.
 
 화면(`app/pages/register.py`, `app/pages/case.py`)은 Repo를 직접 부르지 않고 이 함수들을 부른다.
+사용자 정보(이메일)도 여기서 필요한 만큼만 돌려준다(`people_emails`, `assignee_candidates`).
 모든 함수는 맨 앞에서 권한을 검사한다(design.md 6절). 화면에서 버튼을 숨기는 것은 편의일 뿐이다.
 이 파일은 streamlit을 import하지 않는다.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
-from app.services.permissions import CASE_CREATE, CASE_VIEW, list_scope, require, uid_of
+from app.services.permissions import (
+    ADMIN,
+    CASE_ASSIGN,
+    CASE_CREATE,
+    CASE_VIEW,
+    REVIEWER,
+    PermissionDenied,
+    can,
+    list_scope,
+    require,
+    role_of,
+    uid_of,
+)
 from app.services.repo import (
     DEFAULT_LIST_LIMIT,
     STATUS_ASSIGNED,
@@ -20,6 +34,7 @@ from app.services.repo import (
     STATUSES,
     CaseRecord,
     Repo,
+    UserRecord,
 )
 
 # 검사 구분: 저장은 영어 코드, 화면에는 한국어. RSNA 데이터는 흉부 X-ray이고 촬영 방향이 PA 또는 AP다.
@@ -105,3 +120,35 @@ def get_visible_case(repo: Repo, actor: Any, case_id: str) -> CaseRecord:
     if case is None:
         raise CaseError("케이스를 찾을 수 없습니다.")
     return case
+
+
+def people_emails(repo: Repo, actor: Any, cases: Iterable[CaseRecord]) -> dict[str, str]:
+    """화면에 보여 줄 담당자·등록자 이메일 {uid: email}. 이 사용자가 볼 수 있는 케이스의 사람만 담는다.
+
+    전체 사용자 목록을 읽지 않고, 케이스에 나오는 사람만 한 명씩 읽는다(같은 사람은 한 번).
+    볼 권한이 없는 케이스가 섞여 들어와도 그 케이스의 사람은 넣지 않는다.
+    """
+    list_scope(actor)  # 역할이 없으면 PermissionDenied
+    uids: set[str] = set()
+    for case in cases:
+        if can(actor, CASE_VIEW, case):
+            uids.add(case.registrant_uid)
+            if case.assignee_uid:
+                uids.add(case.assignee_uid)
+    emails = {}
+    for uid in sorted(uids):
+        user = repo.get_user(uid)
+        if user is not None:
+            emails[uid] = user.email
+    return emails
+
+
+def assignee_candidates(repo: Repo, actor: Any) -> list[UserRecord]:
+    """담당자로 고를 수 있는 사용자(검토자), 이메일 순. 담당 배정 권한이 있는 관리자만 볼 수 있다.
+
+    케이스 목록의 담당자 필터와 담당 배정(T11)에 쓴다. 관리자가 아니면 PermissionDenied.
+    """
+    if role_of(actor) != ADMIN or not uid_of(actor):
+        # can()은 케이스 없이 부른 case.assign을 거부하므로 역할로 직접 본다(배정은 관리자만, design.md 6절).
+        raise PermissionDenied(CASE_ASSIGN, "담당자 목록은 관리자만 볼 수 있습니다.")
+    return [u for u in repo.list_users() if u.role == REVIEWER]
