@@ -1,5 +1,6 @@
 """app.services.storage 테스트. 저장 루트는 pytest 임시 폴더(tmp_path)를 쓴다."""
 
+import errno
 import hashlib
 import os
 
@@ -12,7 +13,9 @@ from app.services.storage import (
     FileStorage,
     FileTooLargeError,
     StorageConfigError,
+    StorageError,
     StorageFullError,
+    StorageIOError,
     StoragePathError,
     StoredFileNotFoundError,
     original_path,
@@ -201,3 +204,70 @@ def test_잘못된_설정은_거부(settings):
 def test_bytes가_아니면_거부(storage):
     with pytest.raises(TypeError):
         storage.save("a/b.dcm", "문자열")
+
+
+# ---------------------------------------------------------------- 디스크 오류 → StorageError (화면에 traceback 대신 안내)
+
+
+@pytest.fixture
+def broken_root(tmp_path):
+    """저장 루트를 일반 파일 아래로 잘못 지정한 경우(서버 설정 실수)."""
+    (tmp_path / "afile").write_text("not a folder")
+    return FileStorage(tmp_path / "afile" / "uploads")
+
+
+def test_저장_루트가_폴더가_아니면_저장이_안내문_오류로_바뀐다(broken_root):
+    with pytest.raises(StorageIOError, match="root_dir") as info:
+        broken_root.save("c1/i1/original.dcm", DATA)
+    assert isinstance(info.value.__cause__, OSError)  # 원래 오류는 원인으로 남는다
+
+
+def test_저장_루트가_폴더가_아니면_읽기_삭제_확인도_StorageError(broken_root):
+    # 운영체제마다 '파일 없음' 또는 '폴더 아님'으로 다르게 나오지만, 어느 쪽이든 StorageError다.
+    with pytest.raises(StorageError):
+        broken_root.read("c1/i1/original.dcm")
+    try:
+        assert broken_root.delete("c1/i1/original.dcm") is False
+    except StorageError:
+        pass
+    try:
+        assert broken_root.exists("c1/i1/original.dcm") is False
+    except StorageError:
+        pass
+
+
+def test_디스크가_가득_차면_안내문_오류이고_반쯤_쓴_파일을_남기지_않는다(storage, monkeypatch):
+    def disk_full(fd):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", disk_full)
+    with pytest.raises(StorageIOError, match="디스크 공간"):
+        storage.save("c1/i1/original.dcm", DATA)
+    monkeypatch.undo()
+    assert not storage.exists("c1/i1/original.dcm")
+
+
+def test_파일을_만들_수_없으면_안내문_오류(storage, monkeypatch):
+    real_open = open
+
+    def no_permission(path, mode="r", *args, **kwargs):
+        if "x" in mode:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", no_permission)
+    with pytest.raises(StorageIOError, match="쓰기 권한"):
+        storage.save("c1/i1/original.dcm", DATA)
+
+
+def test_읽기_권한이_없으면_안내문_오류(storage, monkeypatch):
+    from pathlib import Path
+
+    storage.save("c1/i1/original.dcm", DATA)
+
+    def no_permission(self):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(Path, "read_bytes", no_permission)
+    with pytest.raises(StorageIOError, match="읽지"):
+        storage.read("c1/i1/original.dcm")
