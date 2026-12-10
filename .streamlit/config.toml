@@ -10,3 +10,5 @@ headless = true
 port = 8501
 enableCORS = false
 enableXsrfProtection = true
+# 브라우저 업로드 한도(MB). secrets.toml [storage]의 max_file_mb와 같은 값으로 맞춘다.
+maxUploadSize = 5
