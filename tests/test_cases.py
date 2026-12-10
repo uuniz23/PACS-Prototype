@@ -6,10 +6,12 @@ from app.services.cases import (
     EXAM_TYPES,
     STATUS_LABELS,
     CaseError,
+    assignee_candidates,
     exam_label,
     find_case,
     get_visible_case,
     list_visible_cases,
+    people_emails,
     register_case,
 )
 from app.services.permissions import PermissionDenied
@@ -162,3 +164,64 @@ def test_빈_ID는_입력_오류(repo, case_id):
 def test_역할이_없으면_ID로도_찾을_수_없다(repo, cases):
     with pytest.raises(PermissionDenied):
         find_case(repo, NO_ROLE, cases[0].case_id)
+
+
+# ---------------------------------------------------------------- 사용자 정보 (이메일, 담당자 후보)
+
+
+@pytest.fixture
+def users(repo):
+    for uid, role in [("a1", "admin"), ("r1", "reviewer"), ("r2", "reviewer"), ("u1", "uploader"), ("u2", "uploader")]:
+        repo.put_user(uid, f"{uid}@example.com", role)
+
+
+class CountingRepo(InMemoryRepo):
+    def __init__(self):
+        super().__init__()
+        self.list_users_calls = 0
+
+    def list_users(self, **kwargs):
+        self.list_users_calls += 1
+        return super().list_users(**kwargs)
+
+
+def test_이메일은_보이는_케이스의_사람만_돌려준다(repo, cases, users):
+    # u1의 케이스: c1(r1 담당), c2(미배정). r2·u2는 u1과 관계없는 사람이다.
+    visible = list_visible_cases(repo, UPLOADER)
+    assert people_emails(repo, UPLOADER, visible) == {"u1": "u1@example.com", "r1": "r1@example.com"}
+
+
+def test_볼_수_없는_케이스가_섞여도_그_사람의_이메일은_주지_않는다(repo, cases, users):
+    current = [repo.get_case(c.case_id) for c in cases]  # 배정 후 상태로 다시 읽음. c3: u2 등록, r2 담당
+    assert people_emails(repo, UPLOADER, current) == {"u1": "u1@example.com", "r1": "r1@example.com"}
+
+
+def test_관리자는_모든_케이스의_사람_이메일을_받는다(repo, cases, users):
+    emails = people_emails(repo, ADMIN, list_visible_cases(repo, ADMIN))
+    assert set(emails) == {"u1", "u2", "r1", "r2"}
+
+
+def test_사용자_문서가_없는_사람은_빠진다(repo, cases):
+    assert people_emails(repo, ADMIN, list_visible_cases(repo, ADMIN)) == {}
+
+
+def test_이메일을_읽을_때_전체_사용자_목록을_읽지_않는다(cases):
+    counting = CountingRepo()
+    c = register_case(counting, UPLOADER, exam_type=PA)
+    people_emails(counting, UPLOADER, [c])
+    assert counting.list_users_calls == 0
+
+
+def test_역할이_없으면_이메일도_못_받는다(repo, cases, users):
+    with pytest.raises(PermissionDenied):
+        people_emails(repo, NO_ROLE, list(cases))
+
+
+def test_담당자_후보는_관리자만_전체_검토자를_받는다(repo, users):
+    assert [u.uid for u in assignee_candidates(repo, ADMIN)] == ["r1", "r2"]
+
+
+@pytest.mark.parametrize("actor", [REVIEWER, UPLOADER, NO_ROLE, None])
+def test_관리자가_아니면_담당자_후보를_못_본다(repo, users, actor):
+    with pytest.raises(PermissionDenied):
+        assignee_candidates(repo, actor)
