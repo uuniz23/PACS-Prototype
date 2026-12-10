@@ -17,6 +17,8 @@
 - 이미 있는 파일은 덮어쓰지 않는다(원본 보존). 파일을 만들 때 "없을 때만 만들기"로 연다.
 - `..`, 절대 경로, 역슬래시처럼 저장 루트 밖으로 나가는 경로는 거부한다. 심볼릭 링크로 밖을 가리키는 것도 거부한다.
 - 한 파일 최대 크기와 저장 루트 전체 용량 상한을 넘으면 거부한다.
+- 디스크 오류(권한 없음, 저장 루트가 폴더가 아님, 디스크 가득 참 등 `OSError`)도 모두 `StorageError`
+  계열로 바꾼다. 화면은 `StorageError`만 잡으면 traceback 대신 안내문을 보여 줄 수 있다.
 
 저장 루트와 상한은 **인자로 받는다**. 이 파일은 streamlit을 import하지 않는다(st.secrets는 화면 쪽에서 읽어
 `FileStorage.from_settings()`에 넘긴다). 그래서 테스트는 임시 폴더로 한다.
@@ -27,6 +29,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 from collections.abc import Mapping
@@ -83,6 +86,21 @@ class FileAlreadyExistsError(StorageError):
 
 class StoredFileNotFoundError(StorageError):
     """DB에는 경로가 있는데 디스크에 파일이 없다."""
+
+
+class StorageIOError(StorageError):
+    """디스크에 쓰거나 읽지 못했다(권한 없음, 저장 루트가 폴더가 아님, 디스크 가득 참 등).
+
+    원래 오류(`OSError`)는 `__cause__`에 남는다. 화면에는 설정을 확인하라는 안내만 보여 준다.
+    """
+
+
+def _io_error(exc: OSError, action: str) -> StorageIOError:
+    if exc.errno == errno.ENOSPC:
+        return StorageIOError(f"서버 디스크 공간이 부족해 파일을 {action} 못했습니다. 관리자에게 문의해 주세요.")
+    return StorageIOError(
+        f"영상 저장 위치에서 파일을 {action} 못했습니다. [storage] root_dir 경로와 쓰기 권한을 확인해 주세요."
+    )
 
 
 # ---------------------------------------------------------------- 결과
@@ -222,18 +240,25 @@ class FileStorage:
         if self.used_bytes() + size > self.max_total_bytes:
             raise StorageFullError("저장 공간 상한에 도달해 더 저장할 수 없습니다. 관리자에게 문의해 주세요.")
 
-        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise _io_error(exc, "저장하지") from exc
         try:
             handle = open(target, "xb")  # 'x': 파일이 없을 때만 만든다(덮어쓰기 방지)
         except FileExistsError as exc:
             raise FileAlreadyExistsError(f"같은 경로에 파일이 이미 있어 덮어쓰지 않았습니다: {rel_path}") from exc
+        except OSError as exc:
+            raise _io_error(exc, "저장하지") from exc
         try:
             with handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-        except BaseException:
-            target.unlink(missing_ok=True)  # 반쯤 쓴 파일을 남기지 않는다
+        except BaseException as exc:
+            self._discard(target)  # 반쯤 쓴 파일을 남기지 않는다
+            if isinstance(exc, OSError):
+                raise _io_error(exc, "저장하지") from exc
             raise
         return SavedFile(rel_path=rel_path, size_bytes=size, sha256=sha256_of(data))
 
@@ -244,10 +269,23 @@ class FileStorage:
             data = target.read_bytes()
         except (FileNotFoundError, IsADirectoryError) as exc:
             raise StoredFileNotFoundError(f"저장된 파일을 찾을 수 없습니다: {rel_path}") from exc
+        except OSError as exc:
+            raise _io_error(exc, "읽지") from exc
         return LoadedFile(rel_path=rel_path, data=data, sha256=sha256_of(data), expected_sha256=expected_sha256)
 
     def exists(self, rel_path: str) -> bool:
-        return self._resolve(rel_path).is_file()
+        try:
+            return self._resolve(rel_path).is_file()
+        except OSError as exc:
+            raise _io_error(exc, "확인하지") from exc
+
+    @staticmethod
+    def _discard(target: Path) -> None:
+        """저장에 실패한 파일을 지운다. 지우다 난 오류는 무시한다(원래 오류를 가리지 않도록)."""
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def delete(self, rel_path: str) -> bool:
         """파일을 지운다. 지웠으면 True, 원래 없었으면 False. 비게 된 상위 폴더도 저장 루트 전까지 지운다."""
@@ -256,6 +294,8 @@ class FileStorage:
             target.unlink()
         except FileNotFoundError:
             return False
+        except OSError as exc:
+            raise _io_error(exc, "지우지") from exc
         root = self.root.resolve()
         folder = target.parent
         while folder != root and folder.is_relative_to(root):
