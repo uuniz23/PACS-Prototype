@@ -12,7 +12,7 @@ from app.services.cases import register_case
 from app.services.images import ImageError, list_case_images, load_stored_image, upload_image
 from app.services.permissions import PermissionDenied
 from app.services.repo import STATUS_ASSIGNED, RepoError
-from app.services.storage import FileStorage
+from app.services.storage import FileStorage, StorageIOError
 from tests.conftest import build_dataset
 from tests.fakes.memory_repo import InMemoryRepo
 
@@ -240,3 +240,26 @@ def test_볼_권한이_없으면_영상을_읽을_수_없다(repo, storage, case
 def test_없는_영상은_오류(repo, storage, image_id):
     with pytest.raises(ImageError):
         load_stored_image(repo, storage, ADMIN, image_id)
+
+
+# ---------------------------------------------------------------- 디스크 오류
+
+
+def test_저장_위치가_잘못되면_traceback_대신_안내문(repo, tmp_path, case):
+    (tmp_path / "afile").write_text("not a folder")
+    storage = FileStorage(tmp_path / "afile" / "uploads")
+    with pytest.raises(ImageError, match="root_dir"):
+        upload(repo, storage, UPLOADER, case)
+    assert repo.list_images(case.case_id) == []
+
+
+class UndeletableStorage(FileStorage):
+    def delete(self, rel_path):
+        raise StorageIOError("지우기 실패(가짜)")
+
+
+def test_정리하다_실패해도_원래_오류를_가리지_않는다(tmp_path):
+    repo = BrokenAddImageRepo()
+    case = register_case(repo, UPLOADER, exam_type="chest_xray_pa")
+    with pytest.raises(ImageError, match="취소"):
+        upload(repo, UndeletableStorage(tmp_path / "u"), UPLOADER, case)
