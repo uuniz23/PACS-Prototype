@@ -17,12 +17,14 @@ streamlit_app.py        진입점
 app/
   pages/                화면 (입력 받기, 서비스 호출, 결과 보여주기만)
   components/           공통 화면 조각 (사이드바 등)
-  core/                 순수 함수: DICOM 읽기, windowing, 알고리즘, ROI, 상태 전이, 검증
+  core/                 순수 함수: DICOM 읽기, windowing, 알고리즘, ROI, 상태 전이, 검증, AI 판정·지표
+  ai/                   AI 모델 호출 (torch, torchxrayvision은 여기서만 import)
   services/             Firebase·파일 저장: auth, repo, storage, permissions
 tests/                  pytest
 ```
 
-- 규칙: `app/core/`는 `streamlit`과 `firebase_admin`을 import하지 않는다. 그래야 `pytest`가 Firebase 없이 돈다.
+- 규칙: `app/core/`는 `streamlit`, `firebase_admin`, `torch`를 import하지 않는다. 그래야 `pytest`가 Firebase와 AI 패키지 없이 돈다.
+- `app/ai/`는 torch를 함수 안에서 불러온다(lazy import). AI 패키지(`requirements-ai.txt`)는 선택 설치이며 CI는 설치하지 않는다.
 
 ## 3. Firestore 컬렉션
 
