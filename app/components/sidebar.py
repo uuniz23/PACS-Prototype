@@ -27,15 +27,19 @@ def render_sidebar(pages: list[str]) -> str:
         if user is not None:
             email = html.escape(user.email or "")
             initial = html.escape((user.email or "?")[:1].upper())
+            role = get_current_role()
+            # 역할은 이메일 옆 배지로 보인다. 역할이 없으면 배지 없이 아래 안내가 나온다.
+            badge = (
+                f'<span class="pacs-role-badge" title="역할: {ROLE_LABELS[role]}">{ROLE_LABELS[role]}</span>'
+                if role in ROLE_LABELS
+                else ""
+            )
             st.markdown(
                 f'<div class="pacs-side-user"><div class="pacs-side-avatar">{initial}</div>'
-                f'<div class="pacs-side-email">{email}</div></div>',
+                f'<div class="pacs-side-who"><span class="pacs-side-email">{email}</span>{badge}</div></div>',
                 unsafe_allow_html=True,
             )
-            role = get_current_role()
-            if role in ROLE_LABELS:
-                st.caption(f"역할: {ROLE_LABELS[role]}")
-            else:
+            if role not in ROLE_LABELS:
                 st.warning("역할이 지정되지 않았습니다. 관리자에게 역할 지정을 요청해 주세요.")
                 if get_role_error():
                     st.caption(get_role_error())
