@@ -34,13 +34,13 @@ Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 
 | 컬렉션 | 필드 |
 |---|---|
 | `users` | uid, email, role(`admin`/`reviewer`/`uploader`), 생성일 |
-| `cases` | case_id, 검사 구분, 등록일, 담당자 uid, status, 등록자 uid |
+| `cases` | case_id, 검사 구분, 등록일, 담당자 uid, status, 등록자 uid, 검토자 판정(verdict) |
 | `images` | image_id, case_id, 원본 파일 경로, 형식, 크기, sha256, 등록자, 등록 시간 |
 | `annotations` | annotation_id, image_id, x, y, width, height, label, 작성자, 작성·수정 시간 |
 | `measurements` | measurement_id, image_id, 종류(`distance`/`area`), 원본 픽셀 좌표(두 점 또는 박스), 계산값(폭·높이 포함), 단위(`mm`/`mm2`/`px`/`px2`), 사용한 PixelSpacing, 작성자, 시간 |
 | `runs` | run_id, image_id, 종류(kind), 알고리즘, 버전, 파라미터, ROI, 결과 경로, 특징값, 실행자, 실행 시간, run_key |
 | `notes` | note_id, case_id, 내용, 작성자, 시간 |
-| `history` | case_id, 이벤트, 이전 상태, 이후 상태, 실행자, 시간, 사유 |
+| `history` | case_id, 이벤트, 이전 상태, 이후 상태, 실행자, 시간, 사유, 판정 |
 | `role_history` | change_id, 대상 uid, email, 이전 역할, 바뀐 역할, 바꾼 사람, 시간 |
 
 - `runs`의 종류는 영상 처리(`image_processing`)와 AI 추론(`ai_classification`)이다. 영상 처리는 결과 경로가 반드시 있어야 하고, AI 추론은 결과 영상이 없으므로 결과 경로를 비워 둔다(`""`). AI 추론은 알고리즘에 모델 이름, 버전에 가중치 이름, 파라미터에 임계값, 특징값에 점수·판정을 기록한다.
@@ -73,6 +73,9 @@ Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 
 | 완료 | 재열기 | 관리자 | 검토 중 | 사유 필수 |
 
 - 상태가 바뀔 때마다 `history`에 기록한다.
+- 완료할 때 검토자 판정(`normal` 정상 / `pneumonia_suspected` 폐렴 의심)을 골라야 한다. 판정은 케이스와 history에 함께 저장한다.
+  재열기해도 판정은 지우지 않고 다음 완료 때 덮어쓴다(이전 판정은 history에 남는다).
+- 구현: 전이표와 조건은 `app/core/state_machine.py`, 권한·저장 순서는 `app/services/review.py`.
 - 표에 없는 전이는 모두 거부한다.
 - 보고서의 상태전이도 그림은 이 표를 기준으로 그린다.
 
