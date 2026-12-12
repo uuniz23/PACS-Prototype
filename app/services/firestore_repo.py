@@ -80,6 +80,7 @@ from app.services.repo import (
     require_status,
     require_query_text,
     require_text,
+    require_verdict,
     utcnow,
 )
 
@@ -127,6 +128,7 @@ def _case(d: dict) -> CaseRecord:
         assignee_uid=d["assignee_uid"],
         created_at=_dt(d["created_at"]),
         updated_at=_dt(d["updated_at"]),
+        verdict=d.get("verdict"),  # 판정 필드가 생기기 전에 저장된 문서에는 없다
     )
 
 
@@ -214,6 +216,7 @@ def _history(d: dict) -> HistoryRecord:
         actor_uid=d["actor_uid"],
         reason=d["reason"],
         created_at=_dt(d["created_at"]),
+        verdict=d.get("verdict"),  # 판정 필드가 생기기 전의 기록에는 없다
     )
 
 
@@ -229,7 +232,7 @@ def _role_change(d: dict) -> RoleChangeRecord:
     )
 
 
-def _history_doc(case_id, event, from_status, to_status, actor_uid, reason, now) -> dict:
+def _history_doc(case_id, event, from_status, to_status, actor_uid, reason, now, verdict=None) -> dict:
     return {
         "case_id": case_id,
         "event": event,
@@ -238,6 +241,7 @@ def _history_doc(case_id, event, from_status, to_status, actor_uid, reason, now)
         "actor_uid": actor_uid,
         "reason": reason,
         "created_at": now,
+        "verdict": verdict,
     }
 
 
@@ -390,6 +394,7 @@ class FirestoreRepo:
             "status": STATUS_RECEIVED,
             "registrant_uid": registrant_uid,
             "assignee_uid": None,
+            "verdict": None,
             "created_at": now,
             "updated_at": now,
         }
@@ -441,6 +446,7 @@ class FirestoreRepo:
         reason: str | None = None,
         assignee_uid: str | None = None,
         expected_status: str | None = None,
+        verdict: str | None = None,
     ) -> CaseRecord:
         require_status(to_status, "to_status")
         require_text(actor_uid, "actor_uid")
@@ -451,6 +457,8 @@ class FirestoreRepo:
             require_query_text(assignee_uid, "assignee_uid")
         if expected_status is not None:
             require_status(expected_status, "expected_status")
+        if verdict is not None:
+            require_verdict(verdict)
 
         if not is_valid_id(case_id):
             raise NotFoundError(f"case_id를 찾을 수 없습니다: {case_id!r}")
@@ -469,10 +477,12 @@ class FirestoreRepo:
             changes: dict[str, Any] = {"status": to_status, "updated_at": now}
             if assignee_uid is not None:
                 changes["assignee_uid"] = assignee_uid
+            if verdict is not None:
+                changes["verdict"] = verdict
             transaction.update(case_ref, changes)
             transaction.set(
                 history_ref,
-                _history_doc(case_id, event, current["status"], to_status, actor_uid, reason, now),
+                _history_doc(case_id, event, current["status"], to_status, actor_uid, reason, now, verdict),
             )
             return {**current, **changes}
 

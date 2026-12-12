@@ -39,8 +39,11 @@ from app.services.repo import (
     NotFoundError,
     Repo,
     STATUS_ASSIGNED,
+    STATUS_COMPLETED,
     STATUS_IN_REVIEW,
     STATUS_RECEIVED,
+    VERDICT_NORMAL,
+    VERDICT_PNEUMONIA_SUSPECTED,
 )
 from tests.fakes.fake_firestore import FAKE_SDK, FakeFirestore
 from tests.fakes.memory_repo import InMemoryRepo
@@ -424,6 +427,60 @@ def test_history는_시간_순서(repo, case):
     tick()
     repo.change_status(case.case_id, to_status=STATUS_IN_REVIEW, actor_uid="x", event="start_review")
     assert [h.event for h in repo.list_history(case.case_id)] == ["register", "assign", "start_review"]
+
+
+# ---------------------------------------------------------------- 판정(verdict)
+
+
+def test_새_케이스와_기록의_판정은_None(repo, case):
+    assert case.verdict is None
+    assert repo.get_case(case.case_id).verdict is None
+    assert repo.list_history(case.case_id)[0].verdict is None
+
+
+def test_판정을_주면_케이스와_history에_함께_남는다(repo, case):
+    out = repo.change_status(
+        case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=VERDICT_PNEUMONIA_SUSPECTED,
+    )
+    assert out.verdict == VERDICT_PNEUMONIA_SUSPECTED
+    assert repo.get_case(case.case_id).verdict == VERDICT_PNEUMONIA_SUSPECTED
+    assert repo.list_history(case.case_id)[-1].verdict == VERDICT_PNEUMONIA_SUSPECTED
+
+
+def test_판정을_안주면_케이스의_판정은_그대로이고_history는_None(repo, case):
+    repo.change_status(case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=VERDICT_NORMAL)
+    tick()
+    out = repo.change_status(case.case_id, to_status=STATUS_IN_REVIEW, actor_uid="adm", event="reopen", reason="r")
+    assert out.verdict == VERDICT_NORMAL
+    assert repo.get_case(case.case_id).verdict == VERDICT_NORMAL
+    assert [h.verdict for h in repo.list_history(case.case_id)] == [None, VERDICT_NORMAL, None]
+
+
+def test_다음_판정이_이전_판정을_덮어쓴다(repo, case):
+    repo.change_status(case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=VERDICT_NORMAL)
+    tick()
+    out = repo.change_status(
+        case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=VERDICT_PNEUMONIA_SUSPECTED,
+    )
+    assert out.verdict == VERDICT_PNEUMONIA_SUSPECTED
+
+
+@pytest.mark.parametrize("bad", ["", "정상", "NORMAL", 1])
+def test_알_수_없는_판정은_거부하고_아무것도_바꾸지_않는다(repo, case, bad):
+    with pytest.raises(InvalidValueError):
+        repo.change_status(case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=bad)
+    assert repo.get_case(case.case_id) == case
+    assert len(repo.list_history(case.case_id)) == 1
+
+
+def test_판정이_있어도_expected_status가_다르면_아무것도_바꾸지_않는다(repo, case):
+    with pytest.raises(ConflictError):
+        repo.change_status(
+            case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=VERDICT_NORMAL,
+            expected_status=STATUS_IN_REVIEW,
+        )
+    assert repo.get_case(case.case_id).verdict is None
+    assert len(repo.list_history(case.case_id)) == 1
 
 
 # ---------------------------------------------------------------- images

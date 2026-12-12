@@ -45,7 +45,7 @@ def test_저장되는_문서의_컬렉션과_필드(repo, db):
     repo.put_user("u1", "a@x.com", "admin")
 
     assert set(db.raw("cases")[c.case_id]) == {
-        "case_id", "exam_type", "status", "registrant_uid", "assignee_uid", "created_at", "updated_at",
+        "case_id", "exam_type", "status", "registrant_uid", "assignee_uid", "verdict", "created_at", "updated_at",
     }
     assert set(db.raw("images")[img.image_id]) == {
         "image_id", "case_id", "rel_path", "fmt", "size_bytes", "sha256", "uploader_uid", "created_at",
@@ -70,7 +70,24 @@ def test_저장되는_문서의_컬렉션과_필드(repo, db):
     }
     assert set(db.raw("users")["u1"]) == {"uid", "email", "role", "created_at"}
     (hist,) = db.raw("history").values()
-    assert set(hist) == {"case_id", "event", "from_status", "to_status", "actor_uid", "reason", "created_at"}
+    assert set(hist) == {
+        "case_id", "event", "from_status", "to_status", "actor_uid", "reason", "verdict", "created_at",
+    }
+
+
+def test_판정_필드가_없는_예전_문서도_None으로_읽는다(repo, db):
+    # 판정 필드를 추가하기 전에 저장된 케이스·기록(Firestore에 이미 있는 것)도 오류 없이 읽혀야 한다.
+    c = repo.create_case(exam_type="t", registrant_uid="u")
+    del db._data["cases"][c.case_id]["verdict"]  # raw()는 복사본이라 내부 저장소를 직접 고친다
+    for doc in db._data["history"].values():
+        del doc["verdict"]
+    assert repo.get_case(c.case_id).verdict is None
+    assert repo.list_history(c.case_id)[0].verdict is None
+
+    out = repo.change_status(
+        c.case_id, to_status=STATUS_ASSIGNED, actor_uid="a", event="assign", expected_status="received",
+    )
+    assert out.verdict is None
 
 
 def test_문서_ID는_레코드_ID와_같다(repo, db):
