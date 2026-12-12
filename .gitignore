@@ -29,3 +29,9 @@ htmlcov/
 # 영상 데이터 (Kaggle 약관상 재배포 금지, 각자 직접 받기)
 data/
 *.dcm
+
+# AI 모델 가중치 (각자 내려받기, 커밋 금지)
+*.pt
+*.pth
+*.ckpt
+.torchxrayvision/
