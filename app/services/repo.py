@@ -60,6 +60,11 @@ STATUSES = (
     STATUS_COMPLETED,
 )
 
+# runs의 종류. 영상 처리 기록과 AI 추론 기록(ai_classification)을 같은 목록에서 구분한다.
+RUN_KIND_IMAGE = "image_processing"
+RUN_KIND_AI = "ai_classification"
+RUN_KINDS = (RUN_KIND_IMAGE, RUN_KIND_AI)
+
 DEFAULT_LIST_LIMIT = 100  # 무료 요금제의 읽기 한도 때문에 목록은 항상 개수를 제한한다.
 
 
@@ -144,6 +149,7 @@ class RunRecord:
     run_key: str  # 같은 영상·알고리즘·파라미터·ROI의 결과를 다시 찾기 위한 키
     actor_uid: str
     created_at: datetime
+    kind: str = "image_processing"  # 종류: RUN_KIND_IMAGE(영상 처리) / RUN_KIND_AI(AI 추론)
 
 
 @dataclass(frozen=True)
@@ -297,6 +303,12 @@ def require_box(x: object, y: object, width: object, height: object) -> tuple[fl
     if bw <= 0 or bh <= 0:
         raise InvalidValueError("width, height는 0보다 커야 합니다.")
     return bx, by, bw, bh
+
+
+def require_run_kind(kind: object) -> str:
+    if kind not in RUN_KINDS:
+        raise InvalidValueError(f"kind는 {RUN_KINDS} 중 하나여야 합니다: {kind!r}")
+    return kind  # type: ignore[return-value]
 
 
 def require_limit(limit: object) -> int:
@@ -454,7 +466,10 @@ class Repo(Protocol):
         features: dict[str, Any],
         run_key: str,
         actor_uid: str,
-    ) -> RunRecord: ...
+        kind: str = RUN_KIND_IMAGE,
+    ) -> RunRecord:
+        """`kind`는 기본 영상 처리. 알 수 없는 값은 `InvalidValueError`."""
+        ...
 
     def get_run(self, run_id: str) -> RunRecord | None: ...
 

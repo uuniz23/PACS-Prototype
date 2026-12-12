@@ -56,6 +56,7 @@ from app.services.repo import (
     NoteRecord,
     NotFoundError,
     RoleChangeRecord,
+    RUN_KIND_IMAGE,
     RunRecord,
     STATUS_RECEIVED,
     UserRecord,
@@ -67,6 +68,7 @@ from app.services.repo import (
     require_limit,
     require_rel_path,
     require_role,
+    require_run_kind,
     require_sha256,
     require_size,
     require_status,
@@ -163,6 +165,7 @@ def _run(d: dict) -> RunRecord:
         run_key=d["run_key"],
         actor_uid=d["actor_uid"],
         created_at=_dt(d["created_at"]),
+        kind=d.get("kind", RUN_KIND_IMAGE),  # kind가 생기기 전에 저장된 기록은 영상 처리다
     )
 
 
@@ -596,7 +599,9 @@ class FirestoreRepo:
         features: dict[str, Any],
         run_key: str,
         actor_uid: str,
+        kind: str = RUN_KIND_IMAGE,
     ) -> RunRecord:
+        require_run_kind(kind)
         require_text(algorithm, "algorithm")
         require_text(version, "version")
         if not isinstance(params, dict):
@@ -620,6 +625,7 @@ class FirestoreRepo:
             "features": copy.deepcopy(features),
             "run_key": run_key,
             "actor_uid": actor_uid,
+            "kind": kind,
             "created_at": utcnow(),
         }
         self._doc("runs", data["run_id"]).set(data)

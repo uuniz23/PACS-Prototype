@@ -55,7 +55,7 @@ def test_저장되는_문서의_컬렉션과_필드(repo, db):
     }
     assert set(db.raw("runs")[run.run_id]) == {
         "run_id", "image_id", "algorithm", "version", "params", "roi", "result_path", "features", "run_key",
-        "actor_uid", "created_at",
+        "actor_uid", "created_at", "kind",
     }
     assert set(db.raw("notes")[note.note_id]) == {"note_id", "case_id", "body", "author_uid", "created_at"}
     assert set(db.raw("users")["u1"]) == {"uid", "email", "role", "created_at"}

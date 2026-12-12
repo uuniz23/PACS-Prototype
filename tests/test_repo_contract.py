@@ -902,3 +902,27 @@ def test_긴_ID로_목록을_조회해도_오류_없이_빈_결과(repo):
         assert repo.list_images(edge) == []
         assert repo.list_notes(edge) == []
         assert repo.list_cases(registrant_uid=edge) == []
+
+
+def test_종류를_생략하면_영상_처리로_저장된다(repo, image):
+    from app.services.repo import RUN_KIND_IMAGE
+
+    r = _run(repo, image)
+    assert r.kind == RUN_KIND_IMAGE
+    assert repo.get_run(r.run_id).kind == RUN_KIND_IMAGE
+
+
+def test_AI_추론_종류로_저장하고_목록에서_구분한다(repo, image):
+    from app.services.repo import RUN_KIND_AI, RUN_KIND_IMAGE
+
+    a = _run(repo, image, run_key="a", kind=RUN_KIND_AI)
+    b = _run(repo, image, run_key="b")
+    kinds = {r.run_id: r.kind for r in repo.list_runs(image.image_id)}
+    assert kinds == {a.run_id: RUN_KIND_AI, b.run_id: RUN_KIND_IMAGE}
+
+
+@pytest.mark.parametrize("kind", ["", "other", None])
+def test_알_수_없는_종류는_거부(repo, image, kind):
+    with pytest.raises(InvalidValueError):
+        _run(repo, image, kind=kind)
+    assert repo.list_runs(image.image_id) == []

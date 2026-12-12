@@ -25,6 +25,7 @@ from app.services.repo import (
     NoteRecord,
     NotFoundError,
     RoleChangeRecord,
+    RUN_KIND_IMAGE,
     RunRecord,
     STATUS_RECEIVED,
     UserRecord,
@@ -34,6 +35,7 @@ from app.services.repo import (
     require_limit,
     require_rel_path,
     require_role,
+    require_run_kind,
     require_sha256,
     require_size,
     require_status,
@@ -373,7 +375,9 @@ class InMemoryRepo:
         features: dict[str, Any],
         run_key: str,
         actor_uid: str,
+        kind: str = RUN_KIND_IMAGE,
     ) -> RunRecord:
+        require_run_kind(kind)
         require_text(algorithm, "algorithm")
         require_text(version, "version")
         if not isinstance(params, dict):
@@ -398,6 +402,7 @@ class InMemoryRepo:
             run_key=run_key,
             actor_uid=actor_uid,
             created_at=self._clock(),
+            kind=kind,
         )
         self._runs[run.run_id] = run
         self._stamp(run.run_id)

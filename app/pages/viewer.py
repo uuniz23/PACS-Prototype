@@ -1,7 +1,341 @@
-"""케이스 상세·뷰어 화면 (뼈대). 뷰어는 T10, 박스 편집·ROI는 T11, 처리 실행은 T12에서 구현한다."""
+"""상세·뷰어 화면: 영상 보기(windowing, 확대·축소) → 박스 편집 → ROI 분석 → 처리 실행 → 이력 다시 보기.
 
-from app.components.placeholder import render_placeholder
+- 케이스는 `st.session_state["selected_case_id"]`(케이스 목록에서 고른 것)를 쓴다.
+- 박스는 데이터의 정답 표시이며 AI 결과가 아니다. AI 추론 결과는 오른쪽의 별도 영역에 나온다(내용은 AI 추론 작업에서 채운다).
+- 박스 그리기 방식: 좌표 입력칸. (streamlit-drawable-canvas는 설치는 되지만 최신 Streamlit의 배경 영상 API와
+  맞지 않는 것으로 알려져 있고, Windows·JCloud 설치 부담이 있어 쓰지 않는다.)
+- ROI 통계 기준: 원본 픽셀 값(rescale 적용, windowing 전).
+- 캐시: 파일 읽기와 windowing 결과를 (image_id, sha256, ...)를 키로 캐시한다. 권한 검사는 캐시 밖에서 매번 한다.
+"""
+
+from __future__ import annotations
+
+import streamlit as st
+
+from app.components.session import get_actor
+from app.components.storage_setup import get_storage_or_stop
+from app.core.annotations import Box
+from app.core.case_filter import KST
+from app.core.dicom import DicomImage, DicomReadError, load_dicom
+from app.core.roi import RoiError, roi_stats
+from app.core.viewer import MAX_ZOOM, MIN_ZOOM, overlay_boxes, roi_to_dict, stats_to_dict, zoom_image
+from app.core.windowing import WindowingError, apply_window, default_window
+from app.services.annotations import (
+    AnnotationEditError,
+    add_box,
+    delete_box,
+    list_image_annotations,
+    update_box,
+)
+from app.services.cases import CaseError, get_visible_case
+from app.services.firebase_client import get_repo_or_stop
+from app.services.images import ImageError, list_case_images, load_stored_image
+from app.services.permissions import ANNOTATION_EDIT, RUN_EXECUTE, PermissionDenied, can
+from app.services.processing import (
+    ALGORITHM_LABELS,
+    CLAHE,
+    KIND_LABELS,
+    MEDIAN,
+    OTSU,
+    ProcessingError,
+    list_image_runs,
+    load_run_result,
+    run_processing,
+)
+from app.services.repo import RUN_KIND_IMAGE
+
+SELECTED_CASE_KEY = "selected_case_id"
+_CACHE_SECONDS = 600
+
+
+# ---------------------------------------------------------------- 캐시
+# 키에 image_id와 sha256을 넣어 다른 영상·바뀐 파일의 결과가 섞이지 않게 한다.
+# 밑줄로 시작하는 인자는 키에서 빠진다(저장소·사용자 객체). 권한은 호출하기 전에 이미 검사했다.
+
+
+@st.cache_data(show_spinner=False, ttl=_CACHE_SECONDS, max_entries=8)
+def _cached_original(image_id: str, sha256: str, _repo, _storage, _actor) -> tuple[DicomImage, bool]:
+    """(DICOM, sha256 일치 여부). 실패하면 예외를 내므로 오류 결과는 캐시되지 않는다."""
+    stored = load_stored_image(_repo, _storage, _actor, image_id)
+    try:
+        return load_dicom(stored.data), stored.sha256_matches
+    except DicomReadError as exc:
+        raise ImageError(f"DICOM 파일을 읽을 수 없습니다. {exc}") from exc
+
+
+@st.cache_data(show_spinner=False, ttl=_CACHE_SECONDS, max_entries=64)
+def _cached_window(image_id: str, sha256: str, level: float, width: float, _dicom: DicomImage):
+    return apply_window(_dicom.pixels, level, width, invert=_dicom.meta.is_monochrome1)
+
+
+# ---------------------------------------------------------------- 화면
 
 
 def render_viewer_page() -> None:
-    render_placeholder("🖼️ 상세·뷰어", "영상을 보고 처리 결과를 비교합니다.", "T10~T12")
+    st.title("🖼️ 상세·뷰어")
+    st.caption("영상을 보고, 박스를 고치고, 처리를 실행해 결과를 원본과 비교합니다.")
+
+    actor = get_actor()
+    if actor is None:
+        st.warning("로그인 정보가 없습니다.")
+        return
+    case_id = st.session_state.get(SELECTED_CASE_KEY)
+    if not case_id:
+        st.info("케이스를 먼저 골라 주세요. 케이스 목록에서 행을 선택하면 이곳으로 이동합니다.")
+        return
+
+    repo = get_repo_or_stop()
+    storage = get_storage_or_stop()
+    try:
+        case = get_visible_case(repo, actor, case_id)
+        images = list_case_images(repo, actor, case_id)
+    except (PermissionDenied, CaseError, ImageError) as err:
+        st.error(err.message)
+        return
+
+    st.subheader(f"케이스 {case.case_id}")
+    if not images:
+        st.info("이 케이스에는 아직 영상이 없습니다.")
+        return
+
+    labels = {img.image_id: f"{n}번째 영상 ({img.image_id[:8]})" for n, img in enumerate(images, 1)}
+    image_id = st.selectbox("영상", list(labels), format_func=labels.get) if len(images) > 1 else images[0].image_id
+    image = next(i for i in images if i.image_id == image_id)
+
+    try:
+        dicom, sha_ok = _cached_original(image.image_id, image.sha256, repo, storage, actor)
+    except (ImageError, PermissionDenied) as err:
+        st.error(err.message)
+        return
+    if not sha_ok:
+        st.warning("⚠️ 원본 파일의 sha256이 저장된 값과 다릅니다. 업로드 후 파일이 바뀌었을 수 있습니다.")
+
+    # ---- windowing, 확대·축소 (영상 ID를 위젯 키에 넣어 영상이 바뀌면 처음 값으로 돌아간다)
+    d_level, d_width = default_window(dicom)
+    lo, hi = float(dicom.pixels.min()), float(dicom.pixels.max())
+    span = max(hi - lo, 1.0)
+    wmax = max(span * 2, d_width * 2, 2.0)
+    step = 1.0 if span > 20 else span / 255
+    c1, c2, c3 = st.columns(3)
+    level = c1.slider("중심값 (밝기)", lo - span, hi + span, float(d_level), step=step, key=f"level-{image.image_id}")
+    width = c2.slider("폭 (대비)", step, wmax, float(d_width), step=step, key=f"width-{image.image_id}")
+    zoom = c3.slider("확대·축소", MIN_ZOOM, MAX_ZOOM, 1.0, step=0.25, key=f"zoom-{image.image_id}")
+    st.caption(f"DICOM 기본값: 중심 {d_level:g}, 폭 {d_width:g} · 영상 크기 {dicom.meta.columns}×{dicom.meta.rows}px")
+
+    try:
+        gray = _cached_window(image.image_id, image.sha256, level, width, dicom)
+    except WindowingError as err:
+        st.error(str(err))
+        return
+
+    try:
+        annotations = list_image_annotations(repo, actor, image.image_id)
+    except (PermissionDenied, AnnotationEditError) as err:
+        st.error(err.message)
+        return
+    boxes = [Box(a.x, a.y, a.width, a.height) for a in annotations]
+    roi = st.session_state.get(f"roi-{image.image_id}")
+
+    left, right = st.columns([3, 1])
+    with right:
+        st.markdown("#### AI 추론 결과")
+        st.caption("AI 추론 결과(점수·판정)가 이곳에 표시됩니다. (준비 중)")
+        st.markdown("#### 박스 (정답 표시)")
+        st.caption("데이터에 붙은 정답 박스입니다. AI가 찾은 결과가 아닙니다.")
+        if annotations:
+            st.dataframe(
+                [{"x": a.x, "y": a.y, "width": a.width, "height": a.height, "label": a.label} for a in annotations],
+                hide_index=True,
+                use_container_width=True,
+            )
+        else:
+            st.caption("이 영상에는 박스가 없습니다.")
+    viewer_slot = left.container()
+
+    tab_box, tab_roi, tab_run, tab_hist = st.tabs(["박스 편집", "ROI 분석", "영상 처리", "이력"])
+    with tab_box:
+        _render_box_editor(repo, storage, actor, case, image, annotations, dicom)
+    with tab_roi:
+        roi = _render_roi(image, dicom)
+    with tab_run:
+        _render_processing(repo, storage, actor, case, image, dicom, gray, level, width, zoom, boxes, roi)
+    with tab_hist:
+        _render_history(repo, storage, actor, image, zoom)
+
+    with viewer_slot:
+        st.markdown("#### 원본 영상")
+        rois = [Box(*map(float, (roi["x"], roi["y"], roi["width"], roi["height"])))] if roi else []
+        _show(gray, zoom, boxes, rois)
+        st.caption("노란 박스: 정답 표시 · 하늘색 박스: 지정한 ROI")
+
+
+def _show(gray, zoom: float, boxes: list[Box] | None = None, rois: list[Box] | None = None) -> None:
+    rgb = overlay_boxes(zoom_image(gray, zoom), boxes or [], zoom, rois=rois)
+    with st.container(height=min(700, rgb.shape[0] + 20)):
+        st.image(rgb, width=rgb.shape[1])
+
+
+# ---------------------------------------------------------------- 박스 편집
+
+
+def _render_box_editor(repo, storage, actor, case, image, annotations, dicom) -> None:
+    if not can(actor, ANNOTATION_EDIT, case):
+        st.info("박스는 관리자와 담당 검토자만 고칠 수 있습니다.")
+        return
+    st.caption(f"좌표는 원본 픽셀 기준입니다. (가로 0~{dicom.meta.columns}, 세로 0~{dicom.meta.rows}, 왼쪽 위가 원점)")
+    options = [None, *[a.annotation_id for a in annotations]]
+    names = {a.annotation_id: f"{n}. {a.label} ({a.x:g}, {a.y:g}, {a.width:g}×{a.height:g})" for n, a in enumerate(annotations, 1)}
+    chosen = st.selectbox(
+        "수정할 박스", options, format_func=lambda v: "새 박스 추가" if v is None else names[v], key=f"box-sel-{image.image_id}"
+    )
+    current = next((a for a in annotations if a.annotation_id == chosen), None)
+    k = f"{image.image_id}-{chosen}"
+    c = st.columns(4)
+    x = c[0].number_input("x", min_value=0.0, value=float(current.x) if current else 0.0, step=1.0, key=f"bx-{k}")
+    y = c[1].number_input("y", min_value=0.0, value=float(current.y) if current else 0.0, step=1.0, key=f"by-{k}")
+    w = c[2].number_input("width", min_value=0.0, value=float(current.width) if current else 10.0, step=1.0, key=f"bw-{k}")
+    h = c[3].number_input("height", min_value=0.0, value=float(current.height) if current else 10.0, step=1.0, key=f"bh-{k}")
+    label = st.text_input("라벨", value=current.label if current else "lung opacity", key=f"bl-{k}")
+
+    b1, b2, _ = st.columns([1, 1, 4])
+    try:
+        if b1.button("저장", type="primary", key=f"bsave-{k}"):
+            if current is None:
+                add_box(repo, storage, actor, image_id=image.image_id, x=x, y=y, width=w, height=h, label=label)
+            else:
+                update_box(repo, storage, actor, current.annotation_id, x=x, y=y, width=w, height=h, label=label)
+            st.session_state.pop(f"box-sel-{image.image_id}", None)
+            st.toast("박스를 저장했습니다.")
+            st.rerun()
+        if current is not None and b2.button("삭제", key=f"bdel-{k}"):
+            delete_box(repo, actor, current.annotation_id)
+            st.session_state.pop(f"box-sel-{image.image_id}", None)
+            st.toast("박스를 삭제했습니다.")
+            st.rerun()
+    except (AnnotationEditError, PermissionDenied) as err:
+        st.error(err.message)
+
+
+# ---------------------------------------------------------------- ROI 분석
+
+
+def _render_roi(image, dicom) -> dict | None:
+    st.caption(
+        f"통계는 **원본 픽셀 값**(windowing 적용 전) 기준입니다. 영상 크기 {dicom.meta.columns}×{dicom.meta.rows}px, 좌표는 원본 픽셀입니다."
+    )
+    key = f"roi-{image.image_id}"
+    c = st.columns(4)
+    x = c[0].number_input("x", min_value=0, value=0, step=1, key=f"rx-{image.image_id}")
+    y = c[1].number_input("y", min_value=0, value=0, step=1, key=f"ry-{image.image_id}")
+    w = c[2].number_input("width", min_value=0, value=0, step=1, key=f"rw-{image.image_id}")
+    h = c[3].number_input("height", min_value=0, value=0, step=1, key=f"rh-{image.image_id}")
+    if w == 0 and h == 0:
+        st.session_state.pop(key, None)
+        st.caption("가로·세로를 입력하면 통계를 계산합니다.")
+        return None
+    try:
+        stats = roi_stats(dicom.pixels, int(x), int(y), int(w), int(h))
+    except RoiError as err:
+        st.session_state.pop(key, None)
+        st.error(f"ROI를 사용할 수 없습니다. {err}")
+        return None
+    m = st.columns(4)
+    m[0].metric("평균", f"{stats.mean:.2f}")
+    m[1].metric("표준편차", f"{stats.std:.2f}")
+    m[2].metric("면적(픽셀)", f"{stats.area}")
+    m[3].metric("최소~최대", f"{stats.min:g}~{stats.max:g}")
+    roi = roi_to_dict(x, y, w, h)
+    st.session_state[key] = roi
+    with st.expander("처리 이력에 넣는 형태 (roi, features)"):
+        st.json({"roi": roi, "features": stats_to_dict(stats)})
+    return roi
+
+
+# ---------------------------------------------------------------- 영상 처리
+
+
+def _render_processing(repo, storage, actor, case, image, dicom, gray, level, width, zoom, boxes, roi) -> None:
+    if not can(actor, RUN_EXECUTE, case):
+        st.info("처리 실행은 관리자와 담당 검토자만 할 수 있습니다. 이력 탭에서 이전 결과는 볼 수 있습니다.")
+        return
+    algorithm = st.radio("알고리즘", [MEDIAN, CLAHE, OTSU], format_func=ALGORITHM_LABELS.get, horizontal=True, key=f"alg-{image.image_id}")
+    params: dict = {}
+    if algorithm == MEDIAN:
+        params["kernel_size"] = int(st.number_input("커널 크기 (3 이상의 홀수)", min_value=1, value=3, step=2, key="p-k"))
+    elif algorithm == CLAHE:
+        a, b = st.columns(2)
+        params["clip_limit"] = float(a.number_input("clip_limit (0보다 큼)", min_value=0.1, value=2.0, step=0.5, key="p-c"))
+        params["tile_grid_size"] = int(b.number_input("tile_grid_size (칸 수)", min_value=1, value=8, step=1, key="p-t"))
+    else:
+        st.caption("Otsu는 파라미터가 없습니다. 임계값은 자동으로 정해집니다.")
+    st.caption(f"현재 windowing(중심 {level:g}, 폭 {width:g})을 적용한 8비트 영상에 처리하며, 이 값도 기록됩니다.")
+    use_roi = False
+    if roi:
+        use_roi = st.checkbox("ROI 탭의 영역을 기록하고 결과 영상의 ROI 통계를 특징값에 넣기", value=True, key=f"useroi-{image.image_id}")
+
+    if st.button("처리 실행", type="primary", key=f"run-{image.image_id}"):
+        try:
+            with st.spinner("처리 중입니다..."):
+                outcome = run_processing(
+                    repo, storage, actor, image_id=image.image_id, algorithm=algorithm, params=params,
+                    level=level, width=width, roi=(roi["x"], roi["y"], roi["width"], roi["height"]) if use_roi and roi else None,
+                )
+                _, result = load_run_result(repo, storage, actor, outcome.run.run_id)
+        except (ProcessingError, PermissionDenied) as err:
+            st.error(err.message)
+            return
+        st.success("같은 조건의 기존 결과를 불러왔습니다." if outcome.reused else "처리를 마치고 이력에 저장했습니다.")
+        _compare(gray, result, zoom, boxes, outcome.run)
+
+
+def _compare(original, result, zoom, boxes, run) -> None:
+    a, b = st.columns(2)
+    with a:
+        st.markdown("**원본 (windowing 적용)**")
+        _show(original, zoom, boxes)
+    with b:
+        st.markdown(f"**결과 · {ALGORITHM_LABELS.get(run.algorithm, run.algorithm)}**")
+        _show(result, zoom)
+    st.json({"params": run.params, "roi": run.roi, "features": run.features, "version": run.version})
+
+
+# ---------------------------------------------------------------- 이력
+
+
+def _render_history(repo, storage, actor, image, zoom) -> None:
+    try:
+        runs = list_image_runs(repo, actor, image.image_id)
+    except (ProcessingError, PermissionDenied) as err:
+        st.error(err.message)
+        return
+    if not runs:
+        st.caption("아직 실행 이력이 없습니다.")
+        return
+    rows = [
+        {
+            "종류": KIND_LABELS.get(r.kind, r.kind),
+            "알고리즘": ALGORITHM_LABELS.get(r.algorithm, r.algorithm),
+            "버전": r.version,
+            "실행 시간": r.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S"),
+            "실행자": r.actor_uid,
+        }
+        for r in runs
+    ]
+    st.dataframe(rows, hide_index=True, use_container_width=True)
+    ids = [r.run_id for r in runs]
+    pick = st.selectbox(
+        "다시 볼 실행", ids, format_func=lambda i: f"{rows[ids.index(i)]['실행 시간']} · {rows[ids.index(i)]['종류']} · {rows[ids.index(i)]['알고리즘']}",
+        key=f"hist-{image.image_id}",
+    )
+    run = next(r for r in runs if r.run_id == pick)
+    st.markdown(f"**{KIND_LABELS.get(run.kind, run.kind)}** · {ALGORITHM_LABELS.get(run.algorithm, run.algorithm)} v{run.version}")
+    if run.kind != RUN_KIND_IMAGE:
+        st.json({"params": run.params, "features": run.features})
+        return
+    try:
+        _, result = load_run_result(repo, storage, actor, run.run_id)
+    except (ProcessingError, PermissionDenied) as err:
+        st.error(err.message)
+        return
+    _show(result, zoom)
+    st.json({"params": run.params, "roi": run.roi, "features": run.features})
