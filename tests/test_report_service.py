@@ -163,3 +163,53 @@ def test_넘겨받은_기록도_케이스와_권한을_다시_확인한다(repo,
         build_report_draft(repo, ADMIN, other.case_id, now=NOW, sources=sources)
     with pytest.raises(PermissionDenied):
         build_report_draft(repo, OTHER_REVIEWER, case.case_id, now=NOW, sources=sources)
+
+
+# ---------------------------------------------------------------- 측정값
+
+
+def add_measure(repo, image, value=50.0, author="r1"):
+    return repo.add_measurement(
+        image_id=image.image_id, kind="distance", coords={"x1": 0, "y1": 0, "x2": 100, "y2": 0}, value=value,
+        unit="mm", pixel_spacing=(0.5, 0.5), author_uid=author,
+    )
+
+
+def test_리포트에_그_케이스_영상들의_측정값이_들어간다(repo, case):
+    a, b = add_image(repo, case), add_image(repo, case)
+    m1 = add_measure(repo, a, 50.0)
+    m2 = add_measure(repo, b, 12.34)
+    other = repo.create_case(exam_type="chest_xray_pa", registrant_uid="u1")
+    add_measure(repo, add_image(repo, other), 99.9)  # 다른 케이스의 측정은 들어가지 않는다
+    draft = build_report_draft(repo, REVIEWER, case.case_id, now=NOW)
+    part = draft.body.split("## 측정값")[1].split("## ")[0]
+    assert "| 거리 | 50.0 | mm |" in part and "| 거리 | 12.3 | mm |" in part and "99.9" not in part
+    assert "rev@x.com" in part
+    assert set(draft.measurement_ids) == {m1.measurement_id, m2.measurement_id}
+
+
+def test_측정이_없으면_측정_기록_없음(repo, case):
+    add_image(repo, case)
+    assert "측정 기록 없음" in build_report_draft(repo, REVIEWER, case.case_id, now=NOW).body
+
+
+def test_저장한_리포트는_이후_측정이_바뀌어도_그대로다(repo, case):
+    img = add_image(repo, case)
+    m = add_measure(repo, img, 50.0)
+    note = save_report(repo, REVIEWER, case.case_id, now=NOW)
+    assert "| 거리 | 50.0 | mm |" in note.body and note.meta["measurement_ids"] == [m.measurement_id]
+    repo.delete_measurement(m.measurement_id)
+    add_measure(repo, img, 77.7)
+    saved = latest_report(repo, REVIEWER, case.case_id).latest
+    assert saved.body == note.body and "77.7" not in saved.body and "50.0" in saved.body
+    assert "77.7" in build_report_draft(repo, REVIEWER, case.case_id, now=NOW).body  # 새로 쓰면 반영된다
+
+
+def test_모아_둔_기록을_넘기면_측정도_다시_읽지_않는다(repo, case):
+    add_measure(repo, add_image(repo, case))
+    sources = collect_report_runs(repo, REVIEWER, case.case_id)
+    calls = []
+    original = repo.list_measurements
+    repo.list_measurements = lambda *a, **kw: calls.append(a) or original(*a, **kw)
+    draft = build_report_draft(repo, REVIEWER, case.case_id, now=NOW, sources=sources)
+    assert calls == [] and len(draft.measurement_ids) == 1
