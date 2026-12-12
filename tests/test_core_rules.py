@@ -1,4 +1,4 @@
-"""design.md 규칙: app/core는 streamlit, firebase_admin을 import하지 않는다."""
+"""design.md 규칙: app/core는 streamlit, firebase_admin, torch를 import하지 않는다."""
 
 import ast
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 CORE_DIR = Path(__file__).resolve().parent.parent / "app" / "core"
-FORBIDDEN = {"streamlit", "firebase_admin"}
+FORBIDDEN = {"streamlit", "firebase_admin", "torch", "torchxrayvision"}
 
 
 @pytest.mark.parametrize("path", sorted(CORE_DIR.glob("*.py")), ids=lambda p: p.name)
