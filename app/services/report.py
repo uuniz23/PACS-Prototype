@@ -49,7 +49,7 @@ AI_FEATURE_MODEL = "model"  # features: 모델 이름 (없으면 run.algorithm)
 AI_FEATURE_SCORE = "score"  # features: 0~1 점수
 AI_FEATURE_JUDGMENT = "judgment"  # features: "suspect" / "normal" / "hold"
 AI_PARAM_SUSPECT = "suspect_threshold"  # params: 이 점수 이상이면 의심
-AI_PARAM_NORMAL = "normal_threshold"  # params: 이 점수 이하이면 정상
+AI_PARAM_NORMAL = "normal_threshold"  # params: 이 점수 미만이면 정상
 AI_JUDGMENT_LABELS = {"suspect": "폐렴 의심", "normal": "정상", "hold": "판단 보류"}
 
 

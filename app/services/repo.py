@@ -176,7 +176,7 @@ class RunRecord:
     version: str
     params: dict[str, Any]
     roi: dict[str, Any] | None
-    result_path: str  # 저장 루트 기준 상대 경로
+    result_path: str  # 저장 루트 기준 상대 경로. AI 추론 기록은 결과 영상이 없어 ""일 수 있다
     features: dict[str, Any]  # 특징값(평균 등)
     run_key: str  # 같은 영상·알고리즘·파라미터·ROI의 결과를 다시 찾기 위한 키
     actor_uid: str
@@ -404,6 +404,14 @@ def require_run_kind(kind: object) -> str:
     return kind  # type: ignore[return-value]
 
 
+def require_run_result_path(result_path: object, kind: str) -> str:
+    """처리 결과 경로. 영상 처리는 상대 경로가 반드시 있어야 하고,
+    AI 추론(결과 영상 없음)은 None이나 ""이면 ""로 저장한다. 값이 있으면 같은 규칙으로 검사한다."""
+    if kind == RUN_KIND_AI and result_path in (None, ""):
+        return ""
+    return require_rel_path(result_path, "result_path")
+
+
 def require_note_kind(kind: object) -> str:
     if kind not in NOTE_KINDS:
         raise InvalidValueError(f"kind는 {NOTE_KINDS} 중 하나여야 합니다: {kind!r}")
@@ -599,13 +607,16 @@ class Repo(Protocol):
         version: str,
         params: dict[str, Any],
         roi: dict[str, Any] | None,
-        result_path: str,
+        result_path: str | None,
         features: dict[str, Any],
         run_key: str,
         actor_uid: str,
         kind: str = RUN_KIND_IMAGE,
     ) -> RunRecord:
-        """`kind`는 기본 영상 처리. 알 수 없는 값은 `InvalidValueError`."""
+        """`kind`는 기본 영상 처리. 알 수 없는 값은 `InvalidValueError`.
+
+        `result_path`는 영상 처리면 반드시 있어야 하고, AI 추론이면 None이나 ""로 비워 둘 수 있다("" 저장).
+        """
         ...
 
     def get_run(self, run_id: str) -> RunRecord | None: ...
