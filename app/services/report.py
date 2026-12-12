@@ -1,0 +1,201 @@
+"""요약 리포트 서비스.
+
+- 모으기: 케이스 정보, 영상 처리 이력(선택 가능), 영상마다 가장 최근 AI 추론 기록을 모아 `core.report`로 글을 만든다.
+- 저장: 종류 report로 작성 시점의 본문을 그대로 저장한다. 다시 쓰면 새 판(replaces_note_id)이다.
+  쓴 영상 처리 run_id와 AI run_id는 meta에 남긴다.
+- 권한: 관리자와 그 케이스의 담당 검토자(`status.change`와 같은 규칙). 권한표에 리포트 행이 없어 이렇게 정했다.
+- 완료 조건: 종류 report인 글이 하나 이상 있어야 한다(`ensure_report_written`, 완료 처리 서비스가 부른다).
+이 파일은 streamlit을 import하지 않는다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from app.core.notes import NoteThread, build_threads, filter_threads
+from app.core.report import (
+    VERDICTS,
+    ReportAi,
+    ReportCase,
+    ReportData,
+    ReportRun,
+    render_report,
+)
+from app.services.cases import exam_label, get_visible_case, status_label
+from app.services.notes import MAX_NOTE_CHARS, NoteError
+from app.services.permissions import STATUS_CHANGE, require, uid_of
+from app.services.repo import (
+    NOTE_KIND_REPORT,
+    RUN_KIND_AI,
+    RUN_KIND_IMAGE,
+    CaseRecord,
+    InvalidValueError,
+    NoteRecord,
+    Repo,
+    RunRecord,
+    utcnow,
+)
+
+REPORT_REQUIRED_MESSAGE = "리포트를 먼저 작성해 주세요."
+
+
+@dataclass(frozen=True)
+class ReportDraft:
+    body: str
+    run_ids: tuple[str, ...]  # 리포트에 넣은 영상 처리 run_id
+    ai_run_ids: tuple[str, ...]  # 리포트에 넣은 AI 추론 run_id
+
+
+def _email(repo: Repo, cache: dict[str, str], uid: str | None) -> str:
+    if not uid:
+        return "미배정"
+    if uid not in cache:
+        user = repo.get_user(uid)
+        cache[uid] = user.email if user else uid
+    return cache[uid]
+
+
+def _threshold_text(params: dict[str, Any], features: dict[str, Any]) -> str:
+    src = {**features, **params}
+    parts = []
+    for key, name in (("suspect_threshold", "의심"), ("normal_threshold", "정상"), ("threshold", "기준")):
+        if src.get(key) is not None:
+            parts.append(f"{name} {src[key]}")
+    return " / ".join(parts)
+
+
+def _ai_row(run: RunRecord, label: str) -> ReportAi:
+    f = run.features
+    score = f.get("score")
+    return ReportAi(
+        run_id=run.run_id,
+        image_label=label,
+        model=str(f.get("model") or f.get("model_name") or run.algorithm),
+        score=None if score is None else (round(score, 4) if isinstance(score, float) else score),
+        judgment=str(f.get("judgment") or f.get("verdict") or ""),
+        thresholds=_threshold_text(run.params, f),
+        created_at=run.created_at,
+    )
+
+
+def collect_report_runs(repo: Repo, actor: Any, case_id: str) -> tuple[CaseRecord, list[tuple[str, RunRecord]], list[tuple[str, RunRecord]]]:
+    """(케이스, 영상 처리 기록 [(영상 이름, run)] 오래된 순, 영상마다 가장 최근 AI 기록)."""
+    case = get_visible_case(repo, actor, case_id)
+    require(actor, STATUS_CHANGE, case)
+    processing: list[tuple[str, RunRecord]] = []
+    ai: list[tuple[str, RunRecord]] = []
+    for n, image in enumerate(repo.list_images(case.case_id), 1):
+        label = f"{n}번째 영상 ({image.image_id[:8]})"
+        runs = repo.list_runs(image.image_id)  # 최신이 먼저
+        latest_ai = next((r for r in runs if r.kind == RUN_KIND_AI), None)
+        if latest_ai is not None:
+            ai.append((label, latest_ai))
+        processing += [(label, r) for r in reversed(runs) if r.kind == RUN_KIND_IMAGE]
+    processing.sort(key=lambda pair: pair[1].created_at)
+    return case, processing, ai
+
+
+def build_report_draft(
+    repo: Repo,
+    actor: Any,
+    case_id: str,
+    *,
+    run_ids: Iterable[str] | None = None,
+    verdict: str = "",
+    opinion: str = "",
+    now: datetime | None = None,
+) -> ReportDraft:
+    """리포트 본문을 만든다(저장하지 않는다. 미리보기와 저장이 같은 함수를 쓴다).
+
+    `run_ids`는 넣을 영상 처리 실행(None이면 전부). 이 케이스의 실행이 아닌 ID는 NoteError.
+    """
+    if verdict not in VERDICTS:
+        raise NoteError(f"알 수 없는 판정입니다: {verdict}")
+    if not isinstance(opinion, str) or len(opinion) > MAX_NOTE_CHARS:
+        raise NoteError(f"소견은 {MAX_NOTE_CHARS:,}자 이하로 써 주세요.")
+    case, processing, ai = collect_report_runs(repo, actor, case_id)
+    if run_ids is not None:
+        chosen = set(run_ids)
+        unknown = chosen - {r.run_id for _, r in processing}
+        if unknown:
+            raise NoteError("이 케이스의 처리 실행이 아닌 항목이 포함되어 있습니다.")
+        processing = [(label, r) for label, r in processing if r.run_id in chosen]
+
+    emails: dict[str, str] = {}
+    data = ReportData(
+        case=ReportCase(
+            case_id=case.case_id,
+            exam_label=exam_label(case.exam_type),
+            created_at=case.created_at,
+            status_label=status_label(case.status),
+            assignee=_email(repo, emails, case.assignee_uid),
+        ),
+        runs=tuple(
+            ReportRun(
+                run_id=r.run_id, image_label=label, algorithm=r.algorithm, version=r.version, params=r.params,
+                roi=r.roi, features=r.features, actor=_email(repo, emails, r.actor_uid), created_at=r.created_at,
+            )
+            for label, r in processing
+        ),
+        ai=tuple(_ai_row(r, label) for label, r in ai),
+    )
+    body = render_report(
+        data,
+        verdict=verdict,
+        opinion=opinion,
+        author=_email(repo, emails, uid_of(actor)),
+        written_at=now or utcnow(),
+    )
+    return ReportDraft(body, tuple(r.run_id for r in data.runs), tuple(a.run_id for a in data.ai))
+
+
+def save_report(
+    repo: Repo,
+    actor: Any,
+    case_id: str,
+    *,
+    run_ids: Iterable[str] | None = None,
+    verdict: str = "",
+    opinion: str = "",
+    now: datetime | None = None,
+) -> NoteRecord:
+    """리포트를 저장한다. 이미 리포트가 있으면 최신 판을 대신하는 새 판으로 저장한다."""
+    draft = build_report_draft(repo, actor, case_id, run_ids=run_ids, verdict=verdict, opinion=opinion, now=now)
+    threads = list_report_threads(repo, actor, case_id)
+    replaces = threads[-1].latest.note_id if threads else None
+    try:
+        return repo.add_note(
+            case_id=case_id,
+            body=draft.body,
+            author_uid=uid_of(actor),
+            kind=NOTE_KIND_REPORT,
+            replaces_note_id=replaces,
+            meta={"run_ids": list(draft.run_ids), "ai_run_ids": list(draft.ai_run_ids), "verdict": verdict},
+        )
+    except InvalidValueError as exc:
+        raise NoteError("리포트를 저장할 수 없습니다.") from exc
+
+
+def list_report_threads(repo: Repo, actor: Any, case_id: str) -> list[NoteThread]:
+    case = get_visible_case(repo, actor, case_id)
+    return filter_threads(build_threads(repo.list_notes(case.case_id)), (NOTE_KIND_REPORT,))
+
+
+def latest_report(repo: Repo, actor: Any, case_id: str) -> NoteThread | None:
+    """가장 최근 리포트의 판 묶음(최신 판과 이전 판). 없으면 None."""
+    threads = list_report_threads(repo, actor, case_id)
+    return threads[-1] if threads else None
+
+
+def has_report(repo: Repo, case_id: str) -> bool:
+    """그 케이스에 종류 report인 글이 하나 이상 있는가(완료 조건 "리포트 작성됨")."""
+    return any(n.kind == NOTE_KIND_REPORT for n in repo.list_notes(case_id))
+
+
+def ensure_report_written(repo: Repo, case_id: str) -> None:
+    """완료 처리 서비스가 부른다. 리포트가 없으면 NoteError("리포트를 먼저 작성해 주세요.")."""
+    if not has_report(repo, case_id):
+        raise NoteError(REPORT_REQUIRED_MESSAGE)

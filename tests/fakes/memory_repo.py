@@ -22,6 +22,7 @@ from app.services.repo import (
     HistoryRecord,
     ImageRecord,
     InvalidValueError,
+    NOTE_KIND_MEMO,
     NoteRecord,
     NotFoundError,
     RoleChangeRecord,
@@ -33,6 +34,8 @@ from app.services.repo import (
     require_box,
     require_doc_id,
     require_limit,
+    require_note_kind,
+    require_note_meta,
     require_rel_path,
     require_role,
     require_run_kind,
@@ -424,11 +427,35 @@ class InMemoryRepo:
 
     # ------------------------------------------------------------ notes
 
-    def add_note(self, *, case_id: str, body: str, author_uid: str) -> NoteRecord:
+    def add_note(
+        self,
+        *,
+        case_id: str,
+        body: str,
+        author_uid: str,
+        kind: str = NOTE_KIND_MEMO,
+        replaces_note_id: str | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> NoteRecord:
         require_text(body, "body")
         require_text(author_uid, "author_uid")
+        require_note_kind(kind)
+        meta = require_note_meta(meta)
         self._need_case(case_id)
-        note = NoteRecord(note_id=new_id(), case_id=case_id, body=body, author_uid=author_uid, created_at=self._clock())
+        if replaces_note_id is not None:
+            old = self._notes.get(replaces_note_id) if isinstance(replaces_note_id, str) else None
+            if old is None or old.case_id != case_id or old.kind != kind:
+                raise InvalidValueError("replaces_note_id는 같은 케이스·같은 종류의 기존 글이어야 합니다.")
+        note = NoteRecord(
+            note_id=new_id(),
+            case_id=case_id,
+            body=body,
+            author_uid=author_uid,
+            created_at=self._clock(),
+            kind=kind,
+            replaces_note_id=replaces_note_id,
+            meta=copy.deepcopy(meta),
+        )
         self._notes[note.note_id] = note
         self._stamp(note.note_id)
         return self._out(note)
