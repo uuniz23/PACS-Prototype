@@ -27,8 +27,8 @@ from tests.fakes.memory_repo import InMemoryRepo
 UID = "uid-1"
 EMAIL = "me@example.com"
 SHA = "d" * 64
-REVIEW = "✅ 검토"
-HISTORY = "🕘 이력"
+REVIEW = "검토"
+HISTORY = "이력"
 
 
 class FakeResponse:
@@ -100,7 +100,7 @@ def submit(at, label):
     return at
 
 
-STATUS_BUTTONS = set(EVENT_LABELS.values()) | {"🕘 이 케이스의 이력 보기"}
+STATUS_BUTTONS = set(EVENT_LABELS.values()) | {"이 케이스의 이력 보기"}
 
 
 def labels(at):
@@ -176,10 +176,10 @@ def test_담당_검토자는_검토를_시작하고_리포트_판정으로_완�
     c = new_case(repo, registrant="up-x")
     move(repo, c.case_id, ("assign", STATUS_ASSIGNED, {"assignee_uid": UID}))
     at = open_menu(login_as(repo, tmp_path, "reviewer", selected=c.case_id), REVIEW)
-    assert labels(at) == ["🕘 이 케이스의 이력 보기", "검토 시작"]
+    assert labels(at) == ["이 케이스의 이력 보기", "검토 시작"]
     submit(at, "검토 시작")
     assert metric(at, "상태") == "검토 중"
-    assert labels(at) == ["🕘 이 케이스의 이력 보기", "완료 처리", "보완 요청"]
+    assert labels(at) == ["이 케이스의 이력 보기", "완료 처리", "보완 요청"]
 
     assert not at.main.radio  # 완료할 때 판정을 고르는 칸은 없다(리포트 판정을 쓴다)
     assert "리포트가 아직 없습니다" in texts(at.warning)
@@ -205,7 +205,7 @@ def test_담당_검토자는_검토를_시작하고_리포트_판정으로_완�
     submit(at, "완료 처리")
     assert metric(at, "상태") == "완료" and metric(at, "판정") == "정상 소견"
     assert repo.get_case(c.case_id).verdict == VERDICT_NORMAL
-    assert labels(at) == ["🕘 이 케이스의 이력 보기"]  # 재열기는 관리자만
+    assert labels(at) == ["이 케이스의 이력 보기"]  # 재열기는 관리자만
     assert "할 수 있는 상태 변경이 없습니다" in texts(at.caption)
 
 
@@ -237,7 +237,7 @@ def test_등록자는_보완_필요인_자기_케이스만_재제출한다(repo,
         ("start_review", STATUS_IN_REVIEW, {}),
     )
     at = open_menu(login_as(repo, tmp_path, "uploader", selected=c.case_id), REVIEW)
-    assert labels(at) == ["🕘 이 케이스의 이력 보기"]  # 검토 중에는 할 수 있는 것이 없다
+    assert labels(at) == ["이 케이스의 이력 보기"]  # 검토 중에는 할 수 있는 것이 없다
 
     move(repo, c.case_id, ("request_revision", STATUS_NEEDS_REVISION, {"reason": "r"}))
     at.run()
@@ -259,7 +259,7 @@ def test_관리자는_재열기할_수_있고_이전_판정을_안내한다(repo
         ("complete", STATUS_COMPLETED, {"verdict": VERDICT_NORMAL}),
     )
     at = open_menu(login_as(repo, tmp_path, "admin", selected=c.case_id), REVIEW)
-    assert labels(at) == ["🕘 이 케이스의 이력 보기", "재열기"]
+    assert labels(at) == ["이 케이스의 이력 보기", "재열기"]
     at.main.text_area[0].input("판정 재검토")
     submit(at, "재열기")
     assert metric(at, "상태") == "검토 중" and metric(at, "판정") == "정상 소견"
@@ -302,8 +302,8 @@ def test_없는_케이스_ID는_오류를_보여준다(repo, tmp_path):
 def test_이력_보기_버튼은_이력_메뉴로_간다(repo, tmp_path):
     c = new_case(repo)
     at = open_menu(login_as(repo, tmp_path, "admin", selected=c.case_id), REVIEW)
-    submit(at, "🕘 이 케이스의 이력 보기")
-    assert at.title[0].value == "🕘 이력"
+    submit(at, "이 케이스의 이력 보기")
+    assert at.title[0].value == "이력"
 
 
 # ---------------------------------------------------------------- 이력 화면

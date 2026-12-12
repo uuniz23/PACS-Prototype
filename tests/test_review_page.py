@@ -7,7 +7,7 @@
 from app.services.repo import NOTE_KIND_REPORT, STATUS_ASSIGNED
 from tests.test_case_pages import EMAIL, UID, fake_login, login_as, main_buttons, open_menu, repo  # noqa: F401
 
-REVIEW = "✅ 검토"
+REVIEW = "검토"
 SHA = "a" * 64
 
 

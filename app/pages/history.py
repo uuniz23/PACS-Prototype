@@ -35,7 +35,7 @@ def _show_more() -> None:
 
 
 def render_history_page() -> None:
-    st.title("🕘 이력")
+    st.title("이력", anchor=False)
     st.caption("케이스의 상태 변경 기록을 시간순으로 봅니다.")
 
     actor = get_actor()

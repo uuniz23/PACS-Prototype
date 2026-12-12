@@ -7,7 +7,7 @@ from app.services.repo import STATUS_ASSIGNED
 from tests.test_case_pages import EMAIL, UID, fake_login, login_as, open_menu, repo  # noqa: F401
 from tests.test_images import DICOM
 
-VIEWER = "🖼️ 상세·뷰어"
+VIEWER = "상세·뷰어"
 
 
 def make_case(repo, tmp_path, assignee=UID, registrant="someone"):
@@ -220,7 +220,7 @@ def test_다른_화면에_다녀와도_고른_영상이_남아_있다(repo, tmp_
     case, images = make_case(repo, tmp_path)
     at = open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
     at.main.selectbox[0].select(images[1].image_id).run()
-    open_menu(at, "📁 케이스 목록")
+    open_menu(at, "케이스 목록")
     open_menu(at, VIEWER)
     assert not at.exception
     assert at.main.selectbox[0].value == images[1].image_id
