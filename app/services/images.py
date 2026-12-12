@@ -23,10 +23,16 @@ from typing import Any
 from app.core.dicom import DicomMeta, DicomReadError, load_dicom
 from app.services.permissions import CASE_VIEW, IMAGE_UPLOAD, require, uid_of
 from app.services.repo import ImageRecord, Repo, new_id
-from app.services.storage import MB, FileStorage, StorageError, original_path
+from app.services.storage import MB, FileStorage, StorageError, StoredFileNotFoundError, original_path
 
 ALLOWED_EXTENSIONS = (".dcm",)
 FMT_DICOM = "dicom"
+# 영상 정보(Firestore)는 팀이 같이 쓰지만 파일은 올린 컴퓨터(서버)의 디스크에만 있다.
+MISSING_FILE_MESSAGE = (
+    "이 컴퓨터(서버)에서 영상 파일을 찾을 수 없습니다: {rel_path}. "
+    "영상 정보는 팀이 함께 쓰는 Firestore에 있지만 파일은 올린 컴퓨터에만 저장되므로, "
+    "다른 PC나 서버에서 올린 영상이면 그곳에서 열어 주세요."
+)
 
 
 class ImageError(Exception):
@@ -139,6 +145,8 @@ def load_stored_image(repo: Repo, storage: FileStorage, actor: Any, image_id: st
     require(actor, CASE_VIEW, case)
     try:
         loaded = storage.read(image.rel_path, expected_sha256=image.sha256)
+    except StoredFileNotFoundError as exc:
+        raise ImageError(MISSING_FILE_MESSAGE.format(rel_path=image.rel_path)) from exc
     except StorageError as exc:
         raise ImageError(exc.message) from exc
     return StoredImage(image=image, data=loaded.data, sha256_matches=loaded.matches)

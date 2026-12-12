@@ -3,6 +3,7 @@
 import streamlit as st
 
 from app.components.session import get_actor, set_current_role
+from app.core.case_filter import KST
 from app.services.firebase_client import get_repo_or_stop
 from app.services.permissions import ROLE_LABELS, USER_MANAGE, PermissionDenied, can
 from app.services.user_admin import RoleChangedError, UserAdminError, change_role
@@ -63,7 +64,7 @@ def _render_role_admin(actor: dict) -> None:
     if users:
         st.dataframe(
             [
-                {"이메일": u.email, "역할": ROLE_LABELS.get(u.role, u.role), "등록일": u.created_at.strftime("%Y-%m-%d")}
+                {"이메일": u.email, "역할": ROLE_LABELS.get(u.role, u.role), "등록일": u.created_at.astimezone(KST).strftime("%Y-%m-%d")}
                 for u in users
             ],
             hide_index=True,
@@ -78,7 +79,7 @@ def _render_role_admin(actor: dict) -> None:
         st.dataframe(
             [
                 {
-                    "시간(UTC)": c.created_at.strftime("%Y-%m-%d %H:%M"),
+                    "시간": c.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M"),
                     "대상": c.email,
                     "이전 역할": ROLE_LABELS.get(c.from_role, "없음"),
                     "바뀐 역할": ROLE_LABELS.get(c.to_role, c.to_role),
@@ -89,5 +90,6 @@ def _render_role_admin(actor: dict) -> None:
             hide_index=True,
             use_container_width=True,
         )
+        st.caption("시간과 등록일은 한국 시간(KST) 기준입니다.")
     else:
         st.info("역할 변경 기록이 없습니다.")

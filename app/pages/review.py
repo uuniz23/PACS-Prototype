@@ -25,6 +25,7 @@ from app.services.notes import (
 )
 from app.services.permissions import NOTE_WRITE, STATUS_CHANGE, PermissionDenied, can
 from app.services.report import (
+    algorithm_label,
     build_report_draft,
     collect_report_runs,
     latest_report,
@@ -164,11 +165,17 @@ def _render_report(repo, actor, case) -> None:
     except (PermissionDenied, CaseError) as err:
         st.error(err.message)
         return
-    names = {r.run_id: f"{label} · {r.algorithm} {r.version} · {_when(r.created_at)}" for label, r in sources.processing}
-    run_ids = st.multiselect(
-        "리포트에 넣을 처리 실행 (기본은 전부)", list(names), default=list(names), format_func=names.get,
-        key=f"report-runs-{case.case_id}",
-    )
+    names = {
+        r.run_id: f"{label} · {algorithm_label(r.algorithm)} {r.version} · {_when(r.created_at)}" for label, r in sources.processing
+    }
+    if names:
+        run_ids = st.multiselect(
+            "리포트에 넣을 처리 실행 (기본은 전부)", list(names), default=list(names), format_func=names.get,
+            key=f"report-runs-{case.case_id}", placeholder="처리 실행을 고르세요",
+        )
+    else:  # 빈 목록이면 Streamlit이 영어 안내(No options to select)를 보여 주므로 위젯 대신 안내문을 쓴다
+        run_ids = []
+        st.caption("영상 처리 실행 기록이 없습니다. 리포트의 처리 이력 칸은 비어 있게 됩니다.")
     verdict = st.selectbox("검토자 판정", list(VERDICTS), format_func=VERDICTS.get, key=f"report-verdict-{case.case_id}")
     opinion = st.text_area("소견", max_chars=MAX_NOTE_CHARS, key=f"report-opinion-{case.case_id}")
     try:

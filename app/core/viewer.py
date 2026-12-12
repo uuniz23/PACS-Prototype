@@ -1,7 +1,14 @@
-"""뷰어용 순수 함수: 확대·축소, 박스 겹쳐 그리기, ROI 결과 dict.
+"""뷰어용 순수 함수: 확대·축소, 보이는 영역 계산, 박스·측정 겹쳐 그리기, ROI 결과 dict.
 
 streamlit, firebase_admin을 import하지 않는다.
 박스는 원본 픽셀 좌표로 저장되어 있고, 그릴 때만 `core.annotations.box_to_screen`으로 화면 좌표로 바꾼다.
+
+화면 표시(`view_window` → `render_view`)
+- Streamlit은 칸보다 큰 영상을 칸 너비로 줄여 보여 준다. 그래서 영상을 크게 만드는 방식으로는 확대가 안 된다.
+- 확대(배율 > 1)하면 원본의 일부(가로·세로 1/배율)만 잘라 같은 너비(DISPLAY_WIDTH)로 그린다.
+  보이는 위치는 가로·세로 위치(0~1, 가운데 0.5)로 옮긴다.
+- 축소(배율 < 1)하면 전체 영상을 DISPLAY_WIDTH × 배율 너비로 작게 그린다.
+- 항상 비슷한 크기로 그리므로 박스 선과 측정 글자가 원본 크기와 상관없이 읽힌다.
 """
 
 from __future__ import annotations
@@ -15,6 +22,7 @@ from app.core.annotations import Box, box_to_screen, point_to_screen
 from app.core.roi import RoiStats
 
 MIN_ZOOM, MAX_ZOOM = 0.25, 4.0
+DISPLAY_WIDTH = 900  # 배율 1에서 그리는 영상 너비(px). 화면 칸 너비와 비슷하게 둬야 글자가 읽힌다
 
 _BOX_COLOR = (255, 200, 0)  # RGB
 _ROI_COLOR = (0, 220, 255)
@@ -34,21 +42,87 @@ def zoom_image(gray: np.ndarray, zoom: float) -> np.ndarray:
     return cv2.resize(np.ascontiguousarray(gray), size, interpolation=interp)
 
 
+@dataclass(frozen=True)
+class ViewWindow:
+    """화면에 보여 줄 원본 영역과 그리는 배율. 원본 좌표 (x, y)는 화면에서 ((x - x0) × scale, (y - y0) × scale)."""
+
+    x0: int
+    y0: int
+    width: int  # 원본 픽셀
+    height: int
+    scale: float  # 화면 픽셀 / 원본 픽셀
+
+    @property
+    def offset(self) -> tuple[float, float]:
+        return (float(self.x0), float(self.y0))
+
+
+def view_window(
+    cols: int,
+    rows: int,
+    zoom: float,
+    center_x: float = 0.5,
+    center_y: float = 0.5,
+    display_width: int = DISPLAY_WIDTH,
+) -> ViewWindow:
+    """배율과 보이는 위치(0~1)로 보여 줄 원본 영역을 정한다. 영역은 영상 밖으로 나가지 않는다."""
+    if cols <= 0 or rows <= 0:
+        raise ValueError("영상 크기가 올바르지 않습니다.")
+    if not MIN_ZOOM <= zoom <= MAX_ZOOM:
+        raise ValueError(f"배율은 {MIN_ZOOM}~{MAX_ZOOM}배여야 합니다. (입력: {zoom})")
+    if display_width <= 0:
+        raise ValueError("그리는 너비는 0보다 커야 합니다.")
+    if zoom <= 1:
+        return ViewWindow(0, 0, cols, rows, display_width * zoom / cols)
+    w, h = max(1, round(cols / zoom)), max(1, round(rows / zoom))
+    cx = min(max(float(center_x), 0.0), 1.0) * cols
+    cy = min(max(float(center_y), 0.0), 1.0) * rows
+    x0 = int(min(max(round(cx - w / 2), 0), cols - w))
+    y0 = int(min(max(round(cy - h / 2), 0), rows - h))
+    return ViewWindow(x0, y0, w, h, display_width / w)
+
+
+def render_view(
+    gray: np.ndarray,
+    window: ViewWindow,
+    boxes: list[Box] | None = None,
+    *,
+    rois: list[Box] | None = None,
+    measures: list[MeasureOverlay] | None = None,
+) -> np.ndarray:
+    """보이는 영역만 잘라 window.scale로 그리고, 박스·ROI·측정을 겹쳐 그린 RGB 영상을 돌려준다."""
+    if not isinstance(gray, np.ndarray) or gray.ndim != 2 or gray.size == 0:
+        raise ValueError("2차원 영상이 필요합니다.")
+    crop = gray[window.y0 : window.y0 + window.height, window.x0 : window.x0 + window.width]
+    if crop.size == 0:
+        raise ValueError("보이는 영역이 영상 밖입니다.")
+    h, w = crop.shape
+    size = (max(1, round(w * window.scale)), max(1, round(h * window.scale)))
+    interp = cv2.INTER_AREA if window.scale < 1 else cv2.INTER_LINEAR
+    shown = cv2.resize(np.ascontiguousarray(crop), size, interpolation=interp)
+    rgb = overlay_boxes(shown, boxes or [], window.scale, rois=rois, offset=window.offset)
+    if measures:
+        rgb = overlay_measurements(rgb, measures, window.scale, offset=window.offset)
+    return rgb
+
+
 def overlay_boxes(
     gray: np.ndarray,
     boxes: list[Box],
     zoom: float,
     *,
     rois: list[Box] | None = None,
+    offset: tuple[float, float] = (0.0, 0.0),
 ) -> np.ndarray:
     """확대한 영상 위에 박스(정답 표시)와 ROI를 겹쳐 그린 RGB 영상을 돌려준다.
 
-    입력 gray는 이미 확대된 영상이고, boxes는 원본 좌표이다. 화면 좌표 = 원본 좌표 × zoom.
+    입력 gray는 이미 확대된 영상이고, boxes는 원본 좌표이다. 화면 좌표 = (원본 좌표 - offset) × zoom.
+    offset은 영상의 일부만 잘라 그릴 때 잘라 낸 영역의 왼쪽 위(원본 좌표)다. 영역 밖 박스는 잘려 그려진다.
     """
     rgb = cv2.cvtColor(np.ascontiguousarray(gray), cv2.COLOR_GRAY2RGB)
     for group, color in ((boxes, _BOX_COLOR), (rois or [], _ROI_COLOR)):
         for box in group:
-            s = box_to_screen(box, zoom)
+            s = box_to_screen(box, zoom, offset)
             p0 = (round(s.x), round(s.y))
             p1 = (round(s.right) - 1, round(s.bottom) - 1)
             cv2.rectangle(rgb, p0, p1, color, 2)
@@ -105,8 +179,10 @@ def _label(img: np.ndarray, text: str, anchor: tuple[int, int], color) -> None:
     cv2.putText(img, text, (x, y), font, scale, color, thick, cv2.LINE_AA)
 
 
-def overlay_measurements(rgb: np.ndarray, items: list[MeasureOverlay], zoom: float) -> np.ndarray:
-    """측정을 겹쳐 그린 RGB 영상(복사본)을 돌려준다. 화면 좌표 = 원본 좌표 × zoom.
+def overlay_measurements(
+    rgb: np.ndarray, items: list[MeasureOverlay], zoom: float, *, offset: tuple[float, float] = (0.0, 0.0)
+) -> np.ndarray:
+    """측정을 겹쳐 그린 RGB 영상(복사본)을 돌려준다. 화면 좌표 = (원본 좌표 - offset) × zoom.
 
     거리는 선과 양 끝점, 넓이는 점선 사각형을 그리고 값 글자를 옆에 쓴다.
     좌표는 원본 기준이라 확대·축소를 바꿔도 같은 위치를 가리킨다.
@@ -116,14 +192,14 @@ def overlay_measurements(rgb: np.ndarray, items: list[MeasureOverlay], zoom: flo
         color = _PENDING_COLOR if item.pending else _MEASURE_COLOR
         c = item.coords
         if item.kind == "distance":
-            p0 = tuple(round(v) for v in point_to_screen(c["x1"], c["y1"], zoom))
-            p1 = tuple(round(v) for v in point_to_screen(c["x2"], c["y2"], zoom))
+            p0 = tuple(round(v) for v in point_to_screen(c["x1"], c["y1"], zoom, offset))
+            p1 = tuple(round(v) for v in point_to_screen(c["x2"], c["y2"], zoom, offset))
             cv2.line(out, p0, p1, color, 2, cv2.LINE_AA)
             for p in (p0, p1):
                 cv2.circle(out, p, 4, color, -1, cv2.LINE_AA)
             _label(out, item.text, ((p0[0] + p1[0]) // 2 + 6, (p0[1] + p1[1]) // 2 - 6), color)
         else:
-            s = box_to_screen(Box(c["x"], c["y"], c["width"], c["height"]), zoom)
+            s = box_to_screen(Box(c["x"], c["y"], c["width"], c["height"]), zoom, offset)
             x0, y0, x1, y1 = round(s.x), round(s.y), round(s.right) - 1, round(s.bottom) - 1
             for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
                 _dashed_line(out, a, b, color)

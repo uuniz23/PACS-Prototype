@@ -26,6 +26,7 @@ from app.core.report import (
     ReportRun,
     render_report,
 )
+from app.core.classification import DEFAULT_NORMAL_THRESHOLD, DEFAULT_SUSPECT_THRESHOLD
 from app.services.cases import exam_label, get_visible_case, status_label
 from app.services.notes import MAX_NOTE_CHARS, NoteError
 from app.services.permissions import STATUS_CHANGE, require, uid_of
@@ -58,7 +59,7 @@ class ReportSources(NamedTuple):
 
     case: CaseRecord
     processing: list[tuple[str, RunRecord]]  # [(영상 이름, 영상 처리 run)] 오래된 순
-    ai: list[tuple[str, RunRecord]]  # 영상마다 가장 최근 AI 추론 run
+    ai: list[tuple[str, RunRecord]]  # 영상마다 AI 추론 run 한 건 (pick_report_ai_run)
     measurements: Sequence[tuple[str, MeasurementRecord]] = ()  # (영상 이름, 측정) 영상 순서·만든 순서
 
 
@@ -103,8 +104,32 @@ def _ai_row(run: RunRecord, label: str) -> ReportAi:
     )
 
 
+def algorithm_label(algorithm: str) -> str:
+    """리포트·화면에 쓸 알고리즘 이름: "Median 필터 (median)". 모르는 이름은 그대로."""
+    from app.services.processing import ALGORITHM_LABELS  # processing은 OpenCV를 쓰므로 쓸 때 불러온다
+
+    label = ALGORITHM_LABELS.get(algorithm)
+    return f"{label} ({algorithm})" if label else algorithm
+
+
+def pick_report_ai_run(runs: list[RunRecord]) -> RunRecord | None:
+    """영상 한 장의 AI 기록(최신이 먼저) 중 리포트에 넣을 것.
+
+    기본 임계값(의심 0.5 / 정상 0.3)으로 낸 기록 중 가장 최근 것을 먼저 고른다. 화면에서 임계값을
+    바꿔 시험해 본 기록이 리포트 판정을 바꾸지 않게 하기 위해서다. 기본값 기록이 없으면 가장 최근 기록.
+    """
+    ai_runs = [r for r in runs if r.kind == RUN_KIND_AI]
+    for r in ai_runs:
+        if (r.params.get(AI_PARAM_SUSPECT), r.params.get(AI_PARAM_NORMAL)) == (
+            DEFAULT_SUSPECT_THRESHOLD,
+            DEFAULT_NORMAL_THRESHOLD,
+        ):
+            return r
+    return ai_runs[0] if ai_runs else None
+
+
 def collect_report_runs(repo: Repo, actor: Any, case_id: str) -> ReportSources:
-    """(케이스, 영상 처리 기록 [(영상 이름, run)] 오래된 순, 영상마다 가장 최근 AI 기록).
+    """(케이스, 영상 처리 기록 [(영상 이름, run)] 오래된 순, 영상마다 AI 기록 한 건(`pick_report_ai_run`)).
 
     영상 목록과 영상마다 처리 기록을 읽으므로, 한 화면에서 여러 번 부르지 말고 결과를 넘겨 쓴다.
     """
@@ -116,9 +141,9 @@ def collect_report_runs(repo: Repo, actor: Any, case_id: str) -> ReportSources:
     for n, image in enumerate(repo.list_images(case.case_id), 1):
         label = f"{n}번째 영상 ({image.image_id[:8]})"
         runs = repo.list_runs(image.image_id)  # 최신이 먼저
-        latest_ai = next((r for r in runs if r.kind == RUN_KIND_AI), None)
-        if latest_ai is not None:
-            ai.append((label, latest_ai))
+        ai_run = pick_report_ai_run(runs)
+        if ai_run is not None:
+            ai.append((label, ai_run))
         processing += [(label, r) for r in reversed(runs) if r.kind == RUN_KIND_IMAGE]
         measurements += [(label, m) for m in repo.list_measurements(image.image_id)]
     processing.sort(key=lambda pair: pair[1].created_at)
@@ -170,7 +195,7 @@ def build_report_draft(
         ),
         runs=tuple(
             ReportRun(
-                run_id=r.run_id, image_label=label, algorithm=r.algorithm, version=r.version, params=r.params,
+                run_id=r.run_id, image_label=label, algorithm=algorithm_label(r.algorithm), version=r.version, params=r.params,
                 roi=r.roi, features=r.features, actor=_email(repo, emails, r.actor_uid), created_at=r.created_at,
             )
             for label, r in processing
