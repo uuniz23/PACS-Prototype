@@ -5,7 +5,7 @@
 
 ## 컬렉션 (design.md 3절)
 
-    users, cases, images, annotations, runs, notes, history, role_history
+    users, cases, images, annotations, measurements, runs, notes, history, role_history
 
 문서 ID는 레코드 ID(`case_id` 등)와 같고, 같은 값이 필드로도 들어 있다(`users`는 uid).
 `history`와 `role_history`는 자동 ID를 쓴다. `prefix`를 주면 컬렉션 이름 앞에 붙는다(테스트가 진짜 데이터와
@@ -53,6 +53,7 @@ from app.services.repo import (
     HistoryRecord,
     ImageRecord,
     InvalidValueError,
+    MeasurementRecord,
     NOTE_KIND_MEMO,
     NoteRecord,
     NotFoundError,
@@ -67,6 +68,7 @@ from app.services.repo import (
     require_box,
     require_doc_id,
     require_limit,
+    require_measurement,
     require_note_kind,
     require_note_meta,
     require_rel_path,
@@ -155,6 +157,23 @@ def _annotation(d: dict) -> AnnotationRecord:
     )
 
 
+def _measurement(d: dict) -> MeasurementRecord:
+    spacing = d.get("pixel_spacing")
+    return MeasurementRecord(
+        measurement_id=d["measurement_id"],
+        image_id=d["image_id"],
+        kind=d["kind"],
+        coords={k: float(v) for k, v in d["coords"].items()},
+        value=float(d["value"]),
+        unit=d["unit"],
+        width=None if d.get("width") is None else float(d["width"]),
+        height=None if d.get("height") is None else float(d["height"]),
+        pixel_spacing=None if spacing is None else (float(spacing[0]), float(spacing[1])),
+        author_uid=d["author_uid"],
+        created_at=_dt(d["created_at"]),
+    )
+
+
 def _run(d: dict) -> RunRecord:
     return RunRecord(
         run_id=d["run_id"],
@@ -232,7 +251,9 @@ class FirestoreRepo:
     """
 
     SCAN_LIMIT = 2000
-    COLLECTIONS = ("users", "cases", "images", "annotations", "runs", "notes", "history", "role_history")
+    COLLECTIONS = (
+        "users", "cases", "images", "annotations", "measurements", "runs", "notes", "history", "role_history",
+    )
 
     def __init__(self, client: Any, *, prefix: str = "", sdk: Any = None):
         self._db = client
@@ -590,6 +611,53 @@ class FirestoreRepo:
             return []
         anns = [_annotation(d) for d in self._scan(self._where("annotations", image_id=image_id))]
         return self._by_created(anns, newest_first=False)
+
+    # ------------------------------------------------------------ measurements
+
+    def add_measurement(
+        self,
+        *,
+        image_id: str,
+        kind: str,
+        coords: dict[str, float],
+        value: float,
+        unit: str,
+        pixel_spacing: tuple[float, float] | None,
+        author_uid: str,
+        width: float | None = None,
+        height: float | None = None,
+    ) -> MeasurementRecord:
+        kind, coords, value, unit, width, height, spacing = require_measurement(
+            kind, coords, value, unit, width, height, pixel_spacing
+        )
+        require_text(author_uid, "author_uid")
+        self._need("images", image_id, "image_id")
+        data = {
+            "measurement_id": new_id(),
+            "image_id": image_id,
+            "kind": kind,
+            "coords": coords,
+            "value": value,
+            "unit": unit,
+            "width": width,
+            "height": height,
+            # Firestore 배열로 저장한다(튜플은 리스트로 바뀐다).
+            "pixel_spacing": None if spacing is None else list(spacing),
+            "author_uid": author_uid,
+            "created_at": utcnow(),
+        }
+        self._doc("measurements", data["measurement_id"]).set(data)
+        return _measurement(data)
+
+    def list_measurements(self, image_id: str) -> list[MeasurementRecord]:
+        if not _queryable_id(image_id):
+            return []
+        found = [_measurement(d) for d in self._scan(self._where("measurements", image_id=image_id))]
+        return self._by_created(found, newest_first=False)
+
+    def delete_measurement(self, measurement_id: str) -> None:
+        self._need("measurements", measurement_id, "measurement_id")
+        self._doc("measurements", measurement_id).delete()
 
     # ------------------------------------------------------------ runs
 

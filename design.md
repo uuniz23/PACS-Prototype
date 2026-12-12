@@ -36,6 +36,7 @@ Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 
 | `cases` | case_id, 검사 구분, 등록일, 담당자 uid, status, 등록자 uid |
 | `images` | image_id, case_id, 원본 파일 경로, 형식, 크기, sha256, 등록자, 등록 시간 |
 | `annotations` | annotation_id, image_id, x, y, width, height, label, 작성자, 작성·수정 시간 |
+| `measurements` | measurement_id, image_id, 종류(`distance`/`area`), 원본 픽셀 좌표(두 점 또는 박스), 계산값(폭·높이 포함), 단위(`mm`/`mm2`/`px`/`px2`), 사용한 PixelSpacing, 작성자, 시간 |
 | `runs` | run_id, image_id, 알고리즘, 버전, 파라미터, ROI, 결과 경로, 특징값, 실행자, 실행 시간, run_key |
 | `notes` | note_id, case_id, 내용, 작성자, 시간 |
 | `history` | case_id, 이벤트, 이전 상태, 이후 상태, 실행자, 시간, 사유 |
@@ -43,6 +44,7 @@ Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 
 
 - 한 케이스는 영상 1장 이상을 가질 수 있다. 처음에는 케이스당 영상 1장으로 시작한다.
 - **박스 좌표(`annotations`)는 원본 영상의 픽셀 좌표로 저장한다.** 화면의 확대·축소와 무관하게 같은 위치를 가리켜야 한다. (완료 확인: 저장 후 다시 불러와도, 확대·축소 후에도 위치 일치)
+- **측정(`measurements`)도 원본 픽셀 좌표로 저장하고, 계산값은 측정 당시의 값을 그대로 둔다.** 계산에는 그 영상의 PixelSpacing을 서버가 읽어 쓰며, 화면은 저장된 좌표로 다시 계산하지 않고 저장값을 보여 준다. PixelSpacing이 없으면 픽셀 단위(`px`, `px2`)로 저장한다.
 - `app/core`의 `annotations` 변환 함수(화면 좌표 ↔ 원본 좌표)는 `pytest`로 검증한다.
 - 안내문 7쪽 데이터 표(케이스, 영상, 처리 이력, 메모·리포트)에서 빠진 정보가 없는지 확정 전에 대조한다.
 
@@ -82,6 +84,7 @@ Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 
 | 처리 실행 | `run.execute` | 가능 | 내 담당만 가능 | 불가능 |
 | AI 추론 실행 | `ai.infer` | 가능 | 내 담당만 가능 | 불가능 |
 | 박스 추가·수정 | `annotation.edit` | 가능 | 내 담당만 가능 | 불가능 |
+| 측정 추가·삭제 | `annotation.edit` | 가능 | 내 담당만 가능 | 불가능 |
 | 상태 변경(검토 시작·완료·보완 요청) | `status.change` | 가능 | 내 담당만 가능 | 불가 |
 | 상태 변경(재제출) | `status.resubmit` | 가능 | 불가 | 보완 필요인 본인 등록 케이스만 |
 | 메모 작성 | `note.write` | 가능 | 내 담당만 가능 | 본인이 등록한 것만 |
@@ -89,6 +92,7 @@ Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 
 | 재열기 | `case.reopen` | 가능 | 불가 | 불가 |
 | 역할 지정 | `user.manage` | 가능 | 불가 | 불가 |
 
+- 측정 추가·삭제는 박스 편집과 같은 권한(`annotation.edit`)이고, 측정 보기는 케이스 보기(`case.view`) 권한이다.
 - 권한 검사는 서비스 계층에서 한다. Admin SDK는 Firestore 보안 규칙을 거치지 않기 때문이다.
 - `can(user, action, case)`는 True/False를 돌려주고, 서비스 함수는 시작 부분에서 `require(user, action, case)`를 호출해 불가하면 `PermissionDenied`를 낸다.
 - 화면에서 버튼을 숨기는 것은 편의일 뿐이며, 최종 검사는 항상 서비스 함수에서 한다.

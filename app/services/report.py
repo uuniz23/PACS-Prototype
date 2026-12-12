@@ -1,6 +1,6 @@
 """요약 리포트 서비스.
 
-- 모으기: 케이스 정보, 영상 처리 이력(선택 가능), 영상마다 가장 최근 AI 추론 기록을 모아 `core.report`로 글을 만든다.
+- 모으기: 케이스 정보, 영상 처리 이력(선택 가능), 영상마다 가장 최근 AI 추론 기록, 영상별 측정값(거리·넓이)을 모아 `core.report`로 글을 만든다.
 - 저장: 종류 report로 작성 시점의 본문을 그대로 저장한다. 다시 쓰면 새 판(replaces_note_id)이다.
   쓴 영상 처리 run_id와 AI run_id는 meta에 남긴다.
 - 권한: 관리자와 그 케이스의 담당 검토자(`status.change`와 같은 규칙). 권한표에 리포트 행이 없어 이렇게 정했다.
@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -22,6 +22,7 @@ from app.core.report import (
     ReportAi,
     ReportCase,
     ReportData,
+    ReportMeasurement,
     ReportRun,
     render_report,
 )
@@ -34,6 +35,7 @@ from app.services.repo import (
     RUN_KIND_IMAGE,
     CaseRecord,
     InvalidValueError,
+    MeasurementRecord,
     NoteRecord,
     Repo,
     RunRecord,
@@ -57,6 +59,7 @@ class ReportSources(NamedTuple):
     case: CaseRecord
     processing: list[tuple[str, RunRecord]]  # [(영상 이름, 영상 처리 run)] 오래된 순
     ai: list[tuple[str, RunRecord]]  # 영상마다 가장 최근 AI 추론 run
+    measurements: Sequence[tuple[str, MeasurementRecord]] = ()  # (영상 이름, 측정) 영상 순서·만든 순서
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,7 @@ class ReportDraft:
     body: str
     run_ids: tuple[str, ...]  # 리포트에 넣은 영상 처리 run_id
     ai_run_ids: tuple[str, ...]  # 리포트에 넣은 AI 추론 run_id
+    measurement_ids: tuple[str, ...] = ()  # 리포트에 넣은 측정 ID
 
 
 def _email(repo: Repo, cache: dict[str, str], uid: str | None) -> str:
@@ -108,6 +112,7 @@ def collect_report_runs(repo: Repo, actor: Any, case_id: str) -> ReportSources:
     require(actor, STATUS_CHANGE, case)
     processing: list[tuple[str, RunRecord]] = []
     ai: list[tuple[str, RunRecord]] = []
+    measurements: list[tuple[str, MeasurementRecord]] = []
     for n, image in enumerate(repo.list_images(case.case_id), 1):
         label = f"{n}번째 영상 ({image.image_id[:8]})"
         runs = repo.list_runs(image.image_id)  # 최신이 먼저
@@ -115,8 +120,9 @@ def collect_report_runs(repo: Repo, actor: Any, case_id: str) -> ReportSources:
         if latest_ai is not None:
             ai.append((label, latest_ai))
         processing += [(label, r) for r in reversed(runs) if r.kind == RUN_KIND_IMAGE]
+        measurements += [(label, m) for m in repo.list_measurements(image.image_id)]
     processing.sort(key=lambda pair: pair[1].created_at)
-    return ReportSources(case, processing, ai)
+    return ReportSources(case, processing, ai, measurements)
 
 
 def build_report_draft(
@@ -145,7 +151,7 @@ def build_report_draft(
         raise NoteError("다른 케이스의 기록으로 리포트를 만들 수 없습니다.")
     else:
         require(actor, STATUS_CHANGE, sources.case)  # 넘겨받은 기록이어도 권한은 다시 본다
-    case, processing, ai = sources
+    case, processing, ai, measurements = sources
     if run_ids is not None:
         chosen = set(run_ids)
         unknown = chosen - {r.run_id for _, r in processing}
@@ -170,6 +176,14 @@ def build_report_draft(
             for label, r in processing
         ),
         ai=tuple(_ai_row(r, label) for label, r in ai),
+        measurements=tuple(
+            ReportMeasurement(
+                measurement_id=m.measurement_id, image_label=label, kind=m.kind, value=m.value, unit=m.unit,
+                width=m.width, height=m.height, pixel_spacing=m.pixel_spacing,
+                author=_email(repo, emails, m.author_uid), created_at=m.created_at,
+            )
+            for label, m in measurements
+        ),
     )
     body = render_report(
         data,
@@ -178,7 +192,12 @@ def build_report_draft(
         author=_email(repo, emails, uid_of(actor)),
         written_at=now or utcnow(),
     )
-    return ReportDraft(body, tuple(r.run_id for r in data.runs), tuple(a.run_id for a in data.ai))
+    return ReportDraft(
+        body,
+        tuple(r.run_id for r in data.runs),
+        tuple(a.run_id for a in data.ai),
+        tuple(m.measurement_id for m in data.measurements),
+    )
 
 
 def save_report(
@@ -202,7 +221,12 @@ def save_report(
             author_uid=uid_of(actor),
             kind=NOTE_KIND_REPORT,
             replaces_note_id=replaces,
-            meta={"run_ids": list(draft.run_ids), "ai_run_ids": list(draft.ai_run_ids), "verdict": verdict},
+            meta={
+                "run_ids": list(draft.run_ids),
+                "ai_run_ids": list(draft.ai_run_ids),
+                "measurement_ids": list(draft.measurement_ids),
+                "verdict": verdict,
+            },
         )
     except InvalidValueError as exc:
         raise NoteError("리포트를 저장할 수 없습니다.") from exc

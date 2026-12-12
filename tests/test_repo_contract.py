@@ -536,6 +536,113 @@ def test_없는_영상은_None(repo):
     assert repo.get_image("nope") is None
 
 
+# ---------------------------------------------------------------- measurements
+
+DIST = dict(
+    kind="distance", coords={"x1": 10, "y1": 20, "x2": 40, "y2": 60}, value=25.0, unit="mm",
+    pixel_spacing=(0.5, 0.5), author_uid="u",
+)
+AREA = dict(
+    kind="area", coords={"x": 10, "y": 20, "width": 100, "height": 50}, value=1250.0, unit="mm2",
+    width=50.0, height=25.0, pixel_spacing=(0.5, 0.5), author_uid="u",
+)
+
+
+def test_add_measurement_거리를_저장하고_다시_읽는다(repo, image):
+    m = repo.add_measurement(image_id=image.image_id, **DIST)
+    assert m.measurement_id and m.image_id == image.image_id and m.kind == "distance"
+    assert m.coords == {"x1": 10.0, "y1": 20.0, "x2": 40.0, "y2": 60.0}
+    assert m.value == 25.0 and m.unit == "mm" and m.width is None and m.height is None
+    assert m.pixel_spacing == (0.5, 0.5) and m.author_uid == "u"
+    assert m.created_at.tzinfo is not None
+    assert repo.list_measurements(image.image_id) == [m]
+
+
+def test_add_measurement_넓이는_폭과_높이를_함께_저장한다(repo, image):
+    m = repo.add_measurement(image_id=image.image_id, **AREA)
+    assert (m.width, m.height, m.value, m.unit) == (50.0, 25.0, 1250.0, "mm2")
+    assert repo.list_measurements(image.image_id) == [m]
+
+
+def test_add_measurement_PixelSpacing_없이_픽셀_단위로_저장한다(repo, image):
+    m = repo.add_measurement(image_id=image.image_id, **{**DIST, "unit": "px", "pixel_spacing": None})
+    got = repo.list_measurements(image.image_id)[0]
+    assert got == m and got.pixel_spacing is None and got.unit == "px"
+
+
+def test_add_measurement_없는_영상이면_NotFound(repo):
+    with pytest.raises(NotFoundError):
+        repo.add_measurement(image_id="nope", **DIST)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"kind": "angle"},
+        {"unit": "cm"},
+        {"unit": "mm2"},  # 거리에 넓이 단위
+        {"value": 0},
+        {"value": -1.0},
+        {"value": float("nan")},
+        {"value": True},
+        {"coords": {"x1": 1, "y1": 2}},
+        {"coords": {"x1": 1, "y1": 2, "x2": 3, "y2": -4}},
+        {"coords": {"x1": 1, "y1": 2, "x2": 3, "y2": "4"}},
+        {"coords": [1, 2, 3, 4]},
+        {"width": 5.0, "height": 5.0},  # 거리에는 폭·높이가 없다
+        {"pixel_spacing": (0, 0.5)},
+        {"pixel_spacing": (0.5,)},
+        {"pixel_spacing": "0.5"},
+        {"author_uid": ""},
+    ],
+)
+def test_add_measurement_잘못된_값은_거부하고_저장하지_않는다(repo, image, over):
+    with pytest.raises((InvalidValueError, ValueError)):
+        repo.add_measurement(image_id=image.image_id, **{**DIST, **over})
+    assert repo.list_measurements(image.image_id) == []
+
+
+def test_add_measurement_넓이는_폭_높이가_필요하다(repo, image):
+    bad = {k: v for k, v in AREA.items() if k not in ("width", "height")}
+    with pytest.raises(InvalidValueError):
+        repo.add_measurement(image_id=image.image_id, **bad)
+    with pytest.raises(InvalidValueError):
+        repo.add_measurement(image_id=image.image_id, **{**AREA, "unit": "mm"})
+
+
+def test_list_measurements는_만든_순서이고_영상별이다(repo, case, image):
+    other = repo.add_image(
+        case_id=case.case_id, rel_path=f"{case.case_id}/img2/original.dcm", fmt="dicom", size_bytes=1,
+        sha256=SHA, uploader_uid="u",
+    )
+    ids = []
+    for n in range(3):
+        tick()
+        ids.append(repo.add_measurement(image_id=image.image_id, **{**DIST, "value": 1.0 + n}).measurement_id)
+    repo.add_measurement(image_id=other.image_id, **DIST)
+    assert [m.measurement_id for m in repo.list_measurements(image.image_id)] == ids
+    assert len(repo.list_measurements(other.image_id)) == 1
+    assert repo.list_measurements("nope") == []
+
+
+def test_delete_measurement(repo, image):
+    a = repo.add_measurement(image_id=image.image_id, **DIST)
+    tick()
+    b = repo.add_measurement(image_id=image.image_id, **AREA)
+    repo.delete_measurement(a.measurement_id)
+    assert [m.measurement_id for m in repo.list_measurements(image.image_id)] == [b.measurement_id]
+    with pytest.raises(NotFoundError):
+        repo.delete_measurement(a.measurement_id)
+
+
+def test_측정은_계산_당시_값을_그대로_보관한다(repo, image):
+    m = repo.add_measurement(image_id=image.image_id, **DIST)
+    got = repo.list_measurements(image.image_id)[0]
+    assert got.value == m.value == 25.0 and got.pixel_spacing == (0.5, 0.5)
+    got.coords["x1"] = 999.0  # 받은 쪽이 바꿔도 저장된 값은 그대로
+    assert repo.list_measurements(image.image_id)[0].coords["x1"] == 10.0
+
+
 # ---------------------------------------------------------------- annotations
 
 
@@ -870,6 +977,7 @@ def test_존재할_수_없는_ID로_조회하면_None(repo, bad):
 def test_존재할_수_없는_ID로_목록을_조회하면_빈_목록(repo, bad):
     assert repo.list_images(bad) == []
     assert repo.list_annotations(bad) == []
+    assert repo.list_measurements(bad) == []
     assert repo.list_runs(bad) == []
     assert repo.find_run(bad, "k") is None
     assert repo.list_notes(bad) == []
@@ -884,6 +992,10 @@ def test_존재할_수_없는_ID로_수정_삭제_추가하면_NotFound(repo, ba
         repo.update_annotation(bad, x=1)
     with pytest.raises(NotFoundError):
         repo.delete_annotation(bad)
+    with pytest.raises(NotFoundError):
+        repo.delete_measurement(bad)
+    with pytest.raises(NotFoundError):
+        repo.add_measurement(image_id=bad, **DIST)
     with pytest.raises(NotFoundError):
         repo.add_image(case_id=bad, rel_path="a/b.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u")
     with pytest.raises(NotFoundError):

@@ -15,6 +15,9 @@ PACS-Prototype/
 │   ├── pages/                화면 (구현 전 화면은 '준비 중'으로 표시)
 │   ├── ai/                   AI 모델 호출 (torch는 이 폴더에서만 사용)
 │   ├── services/             로그인(auth), 저장소(Repo), 권한(permissions), 케이스·영상 업로드, 파일 저장(storage) 등
+│   └── core/                 순수 계산 함수 (DICOM, windowing, 케이스 목록 거르기 등)
+├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정, 박스 확인, 박스 크기 mm 분포)
+├── reports/measure/          정답 박스 mm 분포 근거 자료 (표·그림·CSV, 영상 제외)
 │   └── core/                 순수 계산 함수 (DICOM, windowing, 케이스 목록 거르기, AI 판정·지표 등)
 ├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정, 박스 확인, AI 평가)
 ├── tests/                    pytest 테스트

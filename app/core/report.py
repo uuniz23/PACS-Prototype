@@ -15,10 +15,13 @@ from datetime import datetime
 from typing import Any
 
 from app.core.case_filter import KST
+from app.core.measure import KIND_LABELS as MEASURE_KIND_LABELS
+from app.core.measure import UNIT_LABELS, round_distance
 
 DISCLAIMER = "교육용 모의 결과이며 실제 진단이 아닙니다."
 NO_AI_TEXT = "AI 추론 기록 없음"
 NO_RUN_TEXT = "처리 이력 없음"
+NO_MEASURE_TEXT = "측정 기록 없음"
 
 VERDICTS = {
     "": "미정",
@@ -62,10 +65,27 @@ class ReportAi:
 
 
 @dataclass(frozen=True)
+class ReportMeasurement:
+    """측정 한 건. 값은 측정할 때 저장한 값 그대로다(다시 계산하지 않는다)."""
+
+    measurement_id: str
+    image_label: str
+    kind: str  # "distance" / "area"
+    value: float
+    unit: str  # "mm", "mm2", "px", "px2"
+    width: float | None  # 넓이의 폭 (단위는 mm 또는 px)
+    height: float | None
+    pixel_spacing: tuple[float, float] | None
+    author: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
 class ReportData:
     case: ReportCase
     runs: Sequence[ReportRun] = field(default_factory=tuple)
     ai: Sequence[ReportAi] = field(default_factory=tuple)
+    measurements: Sequence[ReportMeasurement] = field(default_factory=tuple)
 
 
 def _kst(value: datetime) -> str:
@@ -88,6 +108,21 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[Any]]) -> list[str]:
     lines = ["| " + " | ".join(header) + " |", "|" + "|".join(["---"] * len(header)) + "|"]
     lines += ["| " + " | ".join(_cell(c) for c in row) + " |" for row in rows]
     return lines
+
+
+def _measure_value(m: ReportMeasurement) -> str:
+    """거리는 소수점 1자리, 넓이는 단위 그대로 소수점 1자리(px²는 정수)."""
+    if m.kind == "distance":
+        return f"{round_distance(m.value):.1f}"
+    return f"{m.value:,.1f}" if m.unit == "mm2" else f"{m.value:,.0f}"
+
+
+def _measure_size(m: ReportMeasurement) -> str:
+    if m.width is None or m.height is None:
+        return "-"
+    unit = "mm" if m.unit == "mm2" else "px"
+    digits = 1 if unit == "mm" else 0
+    return f"{m.width:.{digits}f} × {m.height:.{digits}f} {unit}"
 
 
 def render_report(
@@ -129,6 +164,27 @@ def render_report(
         )
     else:
         out.append(NO_AI_TEXT)
+
+    out += ["", "## 측정값", ""]
+    if data.measurements:
+        out += _table(
+            ["영상", "종류", "값", "단위", "폭 × 높이", "PixelSpacing", "측정자", "측정 시간"],
+            [
+                [
+                    m.image_label,
+                    MEASURE_KIND_LABELS.get(m.kind, m.kind),
+                    _measure_value(m),
+                    UNIT_LABELS.get(m.unit, m.unit),
+                    _measure_size(m),
+                    "없음(픽셀 단위)" if m.pixel_spacing is None else f"{m.pixel_spacing[0]:g} × {m.pixel_spacing[1]:g} mm",
+                    m.author,
+                    _kst(m.created_at),
+                ]
+                for m in data.measurements
+            ],
+        )
+    else:
+        out.append(NO_MEASURE_TEXT)
 
     out += ["", "## 검토자 판정과 소견", "", f"- 판정: {VERDICTS.get(verdict, verdict or VERDICTS[''])}", ""]
     out += [opinion.strip() or "(소견 없음)", ""]

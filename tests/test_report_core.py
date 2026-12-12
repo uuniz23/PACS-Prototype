@@ -49,3 +49,34 @@ def test_표를_깨는_문자는_바꾼다():
 def test_교육용_문구는_위와_아래에_있다():
     text = render(ReportData(CASE))
     assert text.count(DISCLAIMER) == 2
+
+
+# ---------------------------------------------------------------- 측정값
+
+from app.core.report import NO_MEASURE_TEXT, ReportMeasurement  # noqa: E402
+
+
+def _m(kind="distance", value=45.24, unit="mm", width=None, height=None, spacing=(0.14, 0.14)):
+    return ReportMeasurement("m1", "1번째 영상", kind, value, unit, width, height, spacing, "rev@x.com", T)
+
+
+def test_측정값_표에_종류_값_단위가_들어간다():
+    area = _m("area", 32.1 * 28.4, "mm2", 32.1, 28.4)
+    text = render(ReportData(CASE, measurements=(_m(), area)))
+    part = text.split("## 측정값")[1].split("## ")[0]
+    assert "| 1번째 영상 | 거리 | 45.2 | mm |" in part
+    assert "| 1번째 영상 | 넓이 | 911.6 | mm² | 32.1 × 28.4 mm |" in part
+    assert "0.14 × 0.14 mm" in part and "rev@x.com" in part and "2026-12-12 09:30" in part
+    assert NO_MEASURE_TEXT not in text
+
+
+def test_PixelSpacing_없는_측정은_픽셀_단위로_적는다():
+    part = render(ReportData(CASE, measurements=(_m(value=50.0, unit="px", spacing=None),))).split("## 측정값")[1]
+    assert "| 50.0 | px |" in part and "없음(픽셀 단위)" in part
+    area = _m("area", 3000.0, "px2", 60.0, 50.0, None)
+    part = render(ReportData(CASE, measurements=(area,))).split("## 측정값")[1]
+    assert "| 3,000 | px² | 60 × 50 px |" in part
+
+
+def test_측정이_없으면_없음으로_표시한다():
+    assert NO_MEASURE_TEXT in render(ReportData(CASE))

@@ -22,6 +22,7 @@ from app.services.repo import (
     HistoryRecord,
     ImageRecord,
     InvalidValueError,
+    MeasurementRecord,
     NOTE_KIND_MEMO,
     NoteRecord,
     NotFoundError,
@@ -34,6 +35,7 @@ from app.services.repo import (
     require_box,
     require_doc_id,
     require_limit,
+    require_measurement,
     require_note_kind,
     require_note_meta,
     require_rel_path,
@@ -60,6 +62,7 @@ class InMemoryRepo:
         self._cases: dict[str, CaseRecord] = {}
         self._images: dict[str, ImageRecord] = {}
         self._annotations: dict[str, AnnotationRecord] = {}
+        self._measurements: dict[str, MeasurementRecord] = {}
         self._runs: dict[str, RunRecord] = {}
         self._notes: dict[str, NoteRecord] = {}
         self._history: list[HistoryRecord] = []
@@ -363,6 +366,44 @@ class InMemoryRepo:
     def list_annotations(self, image_id: str) -> list[AnnotationRecord]:
         hits = [a for a in self._annotations.values() if a.image_id == image_id]
         return self._sorted(hits, lambda a: a.annotation_id, newest_first=False)
+
+    # ------------------------------------------------------------ measurements
+
+    def add_measurement(
+        self,
+        *,
+        image_id: str,
+        kind: str,
+        coords: dict[str, float],
+        value: float,
+        unit: str,
+        pixel_spacing: tuple[float, float] | None,
+        author_uid: str,
+        width: float | None = None,
+        height: float | None = None,
+    ) -> MeasurementRecord:
+        kind, coords, value, unit, width, height, spacing = require_measurement(
+            kind, coords, value, unit, width, height, pixel_spacing
+        )
+        require_text(author_uid, "author_uid")
+        self._need_image(image_id)
+        record = MeasurementRecord(
+            measurement_id=new_id(), image_id=image_id, kind=kind, coords=coords, value=value, unit=unit,
+            width=width, height=height, pixel_spacing=spacing, author_uid=author_uid, created_at=self._clock(),
+        )
+        self._measurements[record.measurement_id] = record
+        self._stamp(record.measurement_id)
+        return self._out(record)
+
+    def list_measurements(self, image_id: str) -> list[MeasurementRecord]:
+        hits = [m for m in self._measurements.values() if m.image_id == image_id]
+        return self._sorted(hits, lambda m: m.measurement_id, newest_first=False)
+
+    def delete_measurement(self, measurement_id: str) -> None:
+        if measurement_id not in self._measurements:
+            raise NotFoundError(f"measurement_id를 찾을 수 없습니다: {measurement_id!r}")
+        del self._measurements[measurement_id]
+        self._order.pop(measurement_id, None)
 
     # ------------------------------------------------------------ runs
 
