@@ -1,0 +1,24 @@
+# AI 분류 성능 평가 결과
+
+- 실행 날짜: 2026-12-12 13:52 대한민국 표준시
+- 모델: TorchXRayVision DenseNet121, 가중치 `densenet121-res224-rsna`, 사용한 출력 항목 `Pneumonia`
+- 출처: TorchXRayVision (https://github.com/mlmed/torchxrayvision, Apache-2.0). 직접 학습하지 않음.
+- 임계값: 의심 ≥ 0.5, 정상 < 0.3, 그 사이는 보류
+- 영상: 양성 49장, 음성 50장 (영상 폴더 `data/stage_2_train_images`에 있는 환자 중 seed=0 무작위 추출, 양성·음성 각 최대 50장)
+- 정답: `data/stage_2_train_labels.csv`의 Target (한 환자의 줄 중 하나라도 1이면 양성)
+- 읽기 실패로 뺀 영상: 0장
+- 추론 시간: 총 9.2초, 영상 1장 평균 0.09초
+- 환경: Python 3.14.5, torch 2.15.0+cpu, torchxrayvision 1.5.7
+
+## 한계
+
+- RSNA 가중치는 RSNA 학습 데이터로 학습됐을 가능성이 크다. 같은 데이터(stage_2_train)로 평가했으므로
+  성능이 실제보다 좋게 나왔을 수 있다. 가능하면 `densenet121-res224-all` 가중치 결과와 비교한다.
+- 양성·음성을 같은 수로 뽑았으므로 실제 유병률(약 22%)과 다르다. 정밀도는 실제보다 높게 보일 수 있다.
+- 교육용 모의 결과이며 실제 진단에 쓰지 않는다.
+
+## 같은 결과를 다시 만드는 명령
+
+```bash
+python scripts/evaluate_ai.py --n 50
+```
