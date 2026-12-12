@@ -90,3 +90,14 @@ def test_화면에서_박스를_저장하면_다시_불러와도_같다(repo, tm
     assert not at.exception
     got = repo.list_annotations(images[0].image_id)
     assert [(a.x, a.y, a.width, a.height, a.author_uid) for a in got] == [(0.0, 0.0, 10.0, 10.0, UID)]
+
+
+def test_처리_결과는_다른_위젯을_움직여도_계속_보인다(repo, tmp_path):
+    case, images = make_case(repo, tmp_path)
+    at = open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
+    [b for b in at.main.button if b.label == "처리 실행"][0].click().run()
+    assert any("최근 실행 결과" in c.value for c in at.caption)
+    zoom = [s for s in at.main.slider if s.key == f"zoom-{images[0].image_id}"][0]
+    zoom.set_value(1.5).run()
+    assert not at.exception
+    assert any("최근 실행 결과" in c.value for c in at.caption)
