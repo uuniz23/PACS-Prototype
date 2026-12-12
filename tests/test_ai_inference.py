@@ -85,6 +85,7 @@ def test_추론하면_점수와_판정이_runs에_기록된다(repo, storage, im
     f = r.features
     assert (f["score"], f["judgment"], f["model"], f["weights"]) == (0.8123, "suspect", classifier.MODEL_NAME, classifier.WEIGHTS)
     assert f["inference_seconds"] >= 0 and f["model_load_seconds"] >= 0
+    assert f["input_scaling"] == classifier.FIXED  # 시험 영상은 uint16, BitsStored 16 범위 안
     assert repo.list_runs(image.image_id)[0].run_id == r.run_id
 
 
@@ -238,3 +239,12 @@ def test_AI_기록은_결과_영상을_읽으려_하면_안내한다(repo, stora
     r = infer(repo, storage, image).run
     with pytest.raises(ProcessingError, match="결과 영상이 없습니다"):
         load_run_result(repo, storage, REVIEWER, r.run_id)
+
+
+def test_예전_기록에_전처리_방식이_없어도_보여_줄_수_있다(repo, storage, image):
+    r = infer(repo, storage, image).run
+    old = repo.add_run(image_id=image.image_id, algorithm=r.algorithm, version=r.version, params=r.params, roi=None,
+                       result_path=None, features={"score": 0.2, "judgment": "normal"}, run_key="old", actor_uid="r1",
+                       kind=RUN_KIND_AI)
+    view = describe_ai_run(old)
+    assert view.input_scaling == "" and view.judgment_label == "정상"

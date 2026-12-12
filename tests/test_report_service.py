@@ -8,6 +8,8 @@ from app.core.report import DISCLAIMER, NO_AI_TEXT
 from app.services.notes import NoteError
 from app.services.permissions import PermissionDenied
 from app.services.report import (
+    algorithm_label,
+    pick_report_ai_run,
     AI_FEATURE_JUDGMENT,
     AI_FEATURE_MODEL,
     AI_FEATURE_SCORE,
@@ -213,3 +215,31 @@ def test_모아_둔_기록을_넘기면_측정도_다시_읽지_않는다(repo, 
     repo.list_measurements = lambda *a, **kw: calls.append(a) or original(*a, **kw)
     draft = build_report_draft(repo, REVIEWER, case.case_id, now=NOW, sources=sources)
     assert calls == [] and len(draft.measurement_ids) == 1
+
+
+def test_임계값을_바꿔_시험한_AI_기록보다_기본_임계값_기록을_넣는다(repo, case):
+    img = add_image(repo, case)
+    default = add_run(repo, img, "m", kind=RUN_KIND_AI, key="d", params={"suspect_threshold": 0.5, "normal_threshold": 0.3},
+                      features={"model": "net", "score": 0.077, "judgment": "normal"})
+    add_run(repo, img, "m", kind=RUN_KIND_AI, key="t", params={"suspect_threshold": 0.05, "normal_threshold": 0.02},
+            features={"model": "net", "score": 0.077, "judgment": "suspect"})  # 나중에 시험한 기록
+    draft = build_report_draft(repo, REVIEWER, case.case_id, now=NOW)
+    ai_part = draft.body.split("## AI 추론 결과")[1].split("##")[0]
+    assert draft.ai_run_ids == (default.run_id,)
+    assert "의심 0.5 / 정상 0.3" in ai_part and "폐렴 의심" not in ai_part
+
+
+def test_기본_임계값_기록이_없으면_가장_최근_AI_기록을_넣는다(repo, case):
+    img = add_image(repo, case)
+    add_run(repo, img, "m", kind=RUN_KIND_AI, key="a", params={"suspect_threshold": 0.6, "normal_threshold": 0.2})
+    latest = add_run(repo, img, "m", kind=RUN_KIND_AI, key="b", params={"suspect_threshold": 0.7, "normal_threshold": 0.2})
+    assert pick_report_ai_run(repo.list_runs(img.image_id)).run_id == latest.run_id
+    assert pick_report_ai_run([]) is None
+
+
+def test_처리_알고리즘은_한국어_이름과_함께_나온다(repo, case):
+    img = add_image(repo, case)
+    add_run(repo, img, "median", key="k1")
+    body = build_report_draft(repo, REVIEWER, case.case_id, now=NOW).body
+    assert "Median 필터 (median)" in body
+    assert algorithm_label("otsu") == "Otsu 임계값 (otsu)" and algorithm_label("unknown") == "unknown"

@@ -16,30 +16,6 @@ _USER_KEY = "auth_user"
 _ROLE_KEY = "auth_role"
 _ROLE_ERROR_KEY = "auth_role_error"
 
-# ---- 개발용 가짜 로그인 ------------------------------------------------
-# TODO(T19): 이 구역 전체(상수·함수 3개)와 로그인 화면·사이드바의 관련 코드를 삭제한다.
-# secrets.toml의 [dev] fake_login = true 일 때만 켜진다. 기본은 꺼짐이며,
-# 설정을 읽다가 오류가 나도 꺼진 것으로 본다.
-_FAKE_UID = "dev-fake-user"
-
-
-def fake_login_enabled() -> bool:
-    try:
-        return st.secrets["dev"]["fake_login"] is True
-    except Exception:
-        return False
-
-
-def make_fake_user() -> AuthUser:
-    return AuthUser(uid=_FAKE_UID, email="dev-user@example.invalid", id_token="", refresh_token="", expires_in=0)
-
-
-def is_fake_user(user: AuthUser) -> bool:
-    return user.uid == _FAKE_UID
-
-
-# ------------------------------------------------------------------------
-
 
 def get_current_user() -> AuthUser | None:
     """로그인한 사용자를 돌려준다. 로그인 전이면 None."""

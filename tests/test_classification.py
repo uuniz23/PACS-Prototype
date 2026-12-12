@@ -66,6 +66,24 @@ def test_혼동행렬과_지표():
     assert m.precision == pytest.approx(2 / 3)
     assert m.recall == pytest.approx(2 / 3)  # 보류 제외
     assert m.hold_rate == pytest.approx(2 / 8)
+    assert m.detection_rate == pytest.approx(2 / 4)  # 양성 4명(tp 2, fn 1, 보류 1) 중 의심 2
+    assert m.specificity == pytest.approx(2 / 3)  # 음성 중 보류 제외(tn 2, fp 1)
+    assert m.negative_suspect_rate == pytest.approx(1 / 4)  # 음성 4명 중 의심 1
+
+
+def test_평가_보고서_숫자로_추가_지표를_확인한다():
+    # reports/ai_eval의 결과: 양성 49 (의심 43, 정상 3, 보류 3), 음성 50 (의심 19, 정상 27, 보류 4)
+    judgments = [SUSPECT] * 43 + [NORMAL] * 3 + [HOLD] * 3 + [SUSPECT] * 19 + [NORMAL] * 27 + [HOLD] * 4
+    targets = [1] * 49 + [0] * 50
+    m = evaluate(judgments, targets)
+    assert round(m.recall, 3) == 0.935 and round(m.detection_rate, 3) == 0.878
+    assert round(m.specificity, 3) == 0.587 and round(m.negative_suspect_rate, 3) == 0.38
+
+
+def test_양성이나_음성이_없으면_추가_지표는_계산_불가():
+    assert evaluate([SUSPECT], [0]).detection_rate is None
+    assert evaluate([SUSPECT], [1]).specificity is None
+    assert evaluate([SUSPECT], [1]).negative_suspect_rate is None
 
 
 def test_빈_입력은_모두_계산_불가():

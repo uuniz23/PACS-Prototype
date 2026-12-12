@@ -2,7 +2,7 @@
 
 import streamlit as st
 
-from app.components.session import fake_login_enabled, make_fake_user, set_current_user
+from app.components.session import set_current_user
 from app.services import firebase_client
 from app.services.auth import AuthError, sign_in
 from app.services.user_admin import fetch_role
@@ -29,13 +29,6 @@ def render_login_page() -> None:
             email = st.text_input("이메일", placeholder="name@example.com")
             password = st.text_input("비밀번호", type="password")
             submitted = st.form_submit_button("로그인", type="primary", use_container_width=True)
-
-        # TODO(T19): 개발용 가짜 로그인 제거
-        if fake_login_enabled():
-            st.warning("⚠️ 개발용 가짜 로그인이 켜져 있습니다. 제출 전에 반드시 제거해야 합니다.")
-            if st.button("개발용 로그인 (테스트 사용자)"):
-                set_current_user(make_fake_user())
-                st.rerun()
 
         if not submitted:
             return

@@ -1,7 +1,7 @@
 """앱 뼈대 테스트 (Streamlit AppTest).
 
 로그인 후 사이드바의 모든 메뉴가 오류 없이 화면(제목)을 그리는지,
-개발용 가짜 로그인이 기본으로 꺼져 있고 설정했을 때만 동작하는지 확인한다.
+개발용 가짜 로그인(제출 전에 제거함)이 설정을 켜도 다시 나타나지 않는지 확인한다.
 Firebase는 호출하지 않고 requests.post를 가짜로 바꾼다.
 """
 
@@ -70,26 +70,12 @@ def test_every_menu_page_renders_a_title():
         assert len(at.title) == 1, f"{option}: 화면이 라우팅되지 않았거나 제목이 없음"
 
 
-# ---------------------------------------------------------------- 개발용 가짜 로그인
+# ---------------------------------------------------------------- 개발용 가짜 로그인 (제거됨)
 
 
-def test_fake_login_is_off_by_default():
-    at = new_app()
+@pytest.mark.parametrize("dev_secret", [None, {"fake_login": True}])
+def test_개발용_로그인_버튼이_없고_예전_설정을_켜도_나타나지_않는다(dev_secret):
+    at = new_app(dev_secret)
     assert is_login_page(at)
     assert fake_buttons(at) == []
-
-
-@pytest.mark.parametrize("value", [False, "true", 1])
-def test_fake_login_stays_off_unless_exactly_true(value):
-    at = new_app({"fake_login": value})
-    assert fake_buttons(at) == []
-
-
-def test_fake_login_works_when_enabled_and_shows_warning():
-    at = new_app({"fake_login": True})
-    assert any("가짜 로그인" in w.value for w in at.warning)
-
-    fake_buttons(at)[0].click().run()
-    assert not at.exception
-    assert not is_login_page(at)
-    assert any("가짜 로그인" in w.value for w in at.sidebar.warning)
+    assert not any("가짜 로그인" in w.value for w in at.warning)

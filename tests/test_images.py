@@ -224,8 +224,9 @@ def test_파일이_바뀌면_읽을_때_알려준다(repo, storage, case):
 def test_파일이_없어지면_읽을_때_오류(repo, storage, case):
     image = upload(repo, storage, UPLOADER, case).image
     (storage.root / image.rel_path).unlink()
-    with pytest.raises(ImageError, match="찾을 수 없습니다"):
+    with pytest.raises(ImageError, match="찾을 수 없습니다") as exc:
         load_stored_image(repo, storage, UPLOADER, image.image_id)
+    assert image.rel_path in exc.value.message and "다른 PC나 서버" in exc.value.message
 
 
 def test_볼_권한이_없으면_영상을_읽을_수_없다(repo, storage, case):

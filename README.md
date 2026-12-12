@@ -12,14 +12,14 @@ PACS-Prototype/
 ├── streamlit_app.py          앱 진입점 (streamlit run 대상)
 ├── app/
 │   ├── components/           사이드바, 로그인 세션, 준비 중 표시
-│   ├── pages/                화면 (구현 전 화면은 '준비 중'으로 표시)
+│   ├── pages/                화면 (로그인, 케이스, 뷰어, 검토, 이력, 사용자)
 │   ├── ai/                   AI 모델 호출 (torch는 이 폴더에서만 사용)
-│   ├── services/             로그인(auth), 저장소(Repo), 권한(permissions), 케이스·영상 업로드, 파일 저장(storage) 등
-│   └── core/                 순수 계산 함수 (DICOM, windowing, 케이스 목록 거르기 등)
-├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정, 박스 확인, 박스 크기 mm 분포)
-├── reports/measure/          정답 박스 mm 분포 근거 자료 (표·그림·CSV, 영상 제외)
-│   └── core/                 순수 계산 함수 (DICOM, windowing, 케이스 목록 거르기, AI 판정·지표 등)
-├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정, 박스 확인, AI 평가)
+│   ├── services/             로그인, 저장소(Repo), 권한, 케이스·영상, 영상 처리, 측정, AI 추론, 메모·리포트, 파일 저장
+│   └── core/                 순수 계산 함수 (DICOM, windowing, 알고리즘, ROI, 측정, AI 판정·지표, 리포트 글 등)
+├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정, 케이스 임시 배정, 박스 확인, 박스 크기 mm 분포, AI 평가·측정)
+├── reports/
+│   ├── ai_eval/              AI 성능 평가 결과 (점수·지표·임계값 비교·사례, 영상 제외)
+│   └── measure/              정답 박스 mm 분포 근거 자료 (표·그림·CSV, 영상 제외)
 ├── tests/                    pytest 테스트
 ├── .streamlit/
 │   ├── config.toml           테마·서버 설정
@@ -32,7 +32,7 @@ PACS-Prototype/
 └── requirements-dev.txt      테스트 패키지 (pytest)
 ```
 
-'준비 중' 화면은 작업 목록의 해당 작업(T##)에서 실제 화면으로 교체됩니다. 폴더 구조는 `design.md`를 따릅니다.
+검토 화면의 상태 변경 영역과 이력 화면은 아직 '준비 중'이며, 검토 상태 작업(Issue #22)에서 채웁니다. 폴더 구조는 `design.md`를 따릅니다.
 
 ## 로컬 실행
 
@@ -116,6 +116,8 @@ max_total_gb = 1            # 저장 루트 전체 용량 상한(GB). 중간 크
 | 모델 | TorchXRayVision DenseNet121, 가중치 `densenet121-res224-rsna` (RSNA Pneumonia Challenge) |
 | 출처·라이선스 | https://github.com/mlmed/torchxrayvision · Apache-2.0 |
 | 사용하는 출력 | `Pneumonia` 점수(0~1) → 의심(≥0.5) / 보류 / 정상(<0.3) |
+| 성능 (RSNA 99장) | 정확도 0.707, 정밀도 0.694, 재현율 0.935(보류 제외) / 검출률 0.878(보류 포함), 특이도 0.587 → `reports/ai_eval/` |
+| 임계값 0.5 / 0.3을 둔 이유 | AI는 보조 정보이고 최종 판정은 검토자가 하므로 양성을 놓치지 않는 쪽을 택함. 의심 기준을 0.8로 올리면 정밀도 0.964지만 보류가 41%로 늘어남 |
 | 코드 | 모델 호출 `app/ai/classifier.py`, 판정·지표 `app/core/classification.py`, 평가 `scripts/evaluate_ai.py`, 화면 추론·기록 `app/services/ai_inference.py` |
 
 AI 패키지가 없어도 앱의 다른 기능과 테스트는 그대로 동작합니다(실제 모델 테스트만 건너뜀).
@@ -132,6 +134,8 @@ python -c "from app.ai.classifier import load_model; m = load_model(); print([p 
 - 화면: 상세·뷰어의 "AI 추론" 버튼(관리자, 담당 검토자). 결과는 처리 이력(runs)에 종류 "AI 추론"으로 남고, 모델은 서버에서 한 번만 불러옵니다.
 - 시간·메모리 측정: `python scripts/measure_ai.py <DICOM 파일> --repeat 5 --users 3` (모델 불러오기, 추론 1회, 동시 사용, 최대 메모리).
 - 성능 평가: 로컬 `data/`에 RSNA 영상과 라벨을 둔 뒤 `python scripts/evaluate_ai.py --n 50` → 결과는 `reports/ai_eval/`.
+  모델 없이 지표만 다시 계산: `python scripts/evaluate_ai.py --rescore reports/ai_eval/scores.csv`
+- 한계: 소규모 표본이고, RSNA 가중치를 같은 RSNA 데이터로 평가해 실제보다 좋게 나왔을 수 있습니다(`reports/ai_eval/README.md`).
 
 ## 역할 지정
 
@@ -146,6 +150,17 @@ python -c "from app.ai.classifier import load_model; m = load_model(); print([p 
 3. 그 뒤로는 관리자가 앱의 "👤 사용자" 화면에서 이메일과 역할을 골라 지정·변경합니다.
    바꾼 기록(누가, 언제)은 같은 화면에 남고, 바뀐 역할은 그 사용자의 **다음 로그인부터** 반영됩니다.
 4. 마지막 관리자의 역할은 바꿀 수 없습니다(관리자가 한 명도 없게 되는 것을 막기 위해).
+
+### 케이스 배정 (임시)
+
+검토자는 **자기에게 배정된 케이스만** 볼 수 있습니다. 배정 화면(검토 상태 변경, Issue #22)이 들어오기 전까지는
+키가 있는 PC나 서버에서 스크립트로 배정합니다. 접수 상태이고 영상이 1장 이상인 케이스만, 검토자 역할 계정에만 배정됩니다.
+
+```bash
+python scripts/assign_case.py --case-id <케이스 ID> --reviewer reviewer@example.com
+```
+
+배정 화면이 병합되면 앱에서 배정하고 이 스크립트는 지웁니다.
 
 ## 협업 규칙
 
@@ -162,7 +177,8 @@ CI(GitHub Actions)는 **pytest만** 실행합니다. 배포와 비밀 값 사용
 서버: JCloud 인스턴스 1대(Ubuntu, micro: vCPU 2 / RAM 2 GiB / 디스크 10 GiB). 서버 접속과 배포 반영은 **팀장만** 합니다. 팀원은 아래 주소에서 확인만 합니다.
 
 - 접속 주소: `http://s.jedutools.io:53128` (서버 내부 포트 8080 → 공인 포트 53128으로 포워딩)
-- 앱 위치: 서버의 `~/PACS-Prototype` (가상환경 `.venv`, 서버에는 `requirements.txt`만 설치)
+- 앱 위치: 서버의 `~/PACS-Prototype` (가상환경 `.venv`에 `requirements.txt`와 AI 패키지(`requirements-ai.txt`, CPU torch) 설치)
+- 메모리가 2 GiB라 AI 모델을 불러올 때를 대비해 스왑 1 GiB를 만들어 두었습니다(`free -h`로 확인).
 - 비밀 값: 서버에서 직접 만든 `.streamlit/secrets.toml` 사용 (git에 없으며, 값을 바꾸면 서버에서 직접 수정 후 앱 재시작)
 
 ### 앱 실행 (tmux로 상시 실행)
@@ -183,6 +199,7 @@ streamlit run streamlit_app.py --server.port 8080 --server.address 0.0.0.0
 tmux attach -t app                   # Ctrl+C로 앱 중지
 git pull origin main
 pip install -r requirements.txt      # 패키지가 바뀐 경우만
+pip install -r requirements-ai.txt   # AI 패키지가 바뀐 경우만 (torch는 README "AI 모델 설치"의 CPU 전용 명령으로)
 streamlit run streamlit_app.py --server.port 8080 --server.address 0.0.0.0
 # Ctrl+B, d
 ```
@@ -193,4 +210,28 @@ streamlit run streamlit_app.py --server.port 8080 --server.address 0.0.0.0
 
 ## 사용한 AI·수업 코드·외부 자료
 
-> 사용 부분 / 도구·출처 / 직접 수정·검증한 내용을 표로 정리해 추가합니다.
+### AI 도구
+
+각 PR 설명의 "AI 사용 기록"에 자세한 내용이 있습니다.
+
+| 사용 부분 | 도구 | 직접 수정·검증한 내용 |
+|---|---|---|
+| 작업 목록·Issue 초안, PR 리뷰, PR 설명 초안 | Claude | 팀장이 내용을 고쳐 Issue·PR로 올리고, 리뷰 항목을 직접 확인한 뒤 반영 여부를 결정 |
+| 데이터 접근 계층, 권한, 영상 저장·케이스 관리 코드와 테스트 | Claude, Claude Code | 로컬 `pytest`와 앱 실행으로 확인, Firestore 실제 연결 확인 |
+| 뷰어·박스 편집·ROI·영상 처리, 메모·리포트, 측정 도구 코드와 테스트 | Claude Code (작성), Claude (리뷰 수정) | 리뷰에서 나온 문제를 수정 PR(#34, #36)로 반영, CI 통과 확인 |
+| AI 분류: 모델 호출·판정·평가 스크립트, 추론 화면·기록 | Claude | 로컬에서 패키지 설치·모델 출력 항목·점수 분포를 직접 확인하고 평가 스크립트를 실행해 결과 검토, JCloud에 설치 |
+
+### 외부 자료·라이브러리
+
+| 자료 | 쓴 곳 | 출처·라이선스 |
+|---|---|---|
+| RSNA Pneumonia Detection Challenge 데이터 (DICOM, 박스 라벨 CSV) | 영상·정답 박스, AI 평가 | Kaggle RSNA Pneumonia Detection Challenge (대회 이용 규칙에 따름, 저장소에 올리지 않음) |
+| TorchXRayVision DenseNet121 (`densenet121-res224-rsna`) | 폐렴 의심 분류 | https://github.com/mlmed/torchxrayvision · Apache-2.0 |
+| Streamlit, Firebase Authentication·Cloud Firestore(firebase-admin) | 화면, 로그인, 메타데이터 저장 | 각 공식 문서 |
+| pydicom, NumPy, OpenCV | DICOM 읽기, windowing, Median·CLAHE·Otsu, 겹쳐 그리기 | 각 공식 문서 |
+
+### 수업 자료
+
+| 내용 | 쓴 곳 |
+|---|---|
+| 분류 지표(정확도·정밀도·재현율, 보류 처리) — 12주차 | `app/core/classification.py`, `reports/ai_eval/metrics.md` |

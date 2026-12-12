@@ -187,3 +187,40 @@ def test_확대_배율을_바꿔도_측정_목록_값은_그대로다(repo, tmp_
     zoom.set_value(2.5).run()
     assert not at.exception
     assert repo.list_measurements(images[0].image_id) == before
+
+
+# ---------------------------------------------------------------- 확대·보이는 위치, 영상 선택 유지
+
+
+def sliders(at, prefix, image_id):
+    return [s for s in at.main.slider if s.key == f"{prefix}-{image_id}"]
+
+
+def test_확대하면_보이는_위치_슬라이더와_영역_안내가_나온다(repo, tmp_path):
+    case, images = make_case(repo, tmp_path)
+    at = open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
+    assert not sliders(at, "panx", images[0].image_id)  # 원래 크기에서는 위치 슬라이더가 없다
+    sliders(at, "zoom", images[0].image_id)[0].set_value(2.0).run()
+    assert not at.exception
+    assert sliders(at, "panx", images[0].image_id) and sliders(at, "pany", images[0].image_id)
+    assert any("확대 중" in c.value for c in at.caption)
+    sliders(at, "panx", images[0].image_id)[0].set_value(0).run()
+    assert not at.exception
+    assert any("가로 0–" in c.value for c in at.caption if "확대 중" in c.value)
+
+
+def test_좌표_안내문에_취소선으로_바뀌는_물결표가_없다(repo, tmp_path):
+    case, _ = make_case(repo, tmp_path)
+    at = open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
+    coords = [c.value for c in at.caption if "원본 픽셀 기준" in c.value]
+    assert coords and all("~" not in v and "가로 0–" in v for v in coords)
+
+
+def test_다른_화면에_다녀와도_고른_영상이_남아_있다(repo, tmp_path):
+    case, images = make_case(repo, tmp_path)
+    at = open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
+    at.main.selectbox[0].select(images[1].image_id).run()
+    open_menu(at, "📁 케이스 목록")
+    open_menu(at, VIEWER)
+    assert not at.exception
+    assert at.main.selectbox[0].value == images[1].image_id

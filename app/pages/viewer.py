@@ -7,6 +7,9 @@
   영상 위에는 분홍색(거리는 선, 넓이는 점선 사각형)으로 겹쳐 그린다. 정답 박스(노란 실선)와 섞이지 않는다.
 - 박스 그리기 방식: 좌표 입력칸. (streamlit-drawable-canvas는 설치는 되지만 최신 Streamlit의 배경 영상 API와
   맞지 않는 것으로 알려져 있고, Windows·JCloud 설치 부담이 있어 쓰지 않는다.)
+- 확대·축소: Streamlit은 칸보다 큰 영상을 칸 너비로 줄이므로, 확대하면 원본의 일부를 잘라 같은 너비로 그린다
+  (`core.viewer.view_window` → `render_view`). 보이는 위치는 가로·세로 위치 슬라이더로 옮긴다.
+- 고른 영상은 위젯 밖 키(viewer-image-<case_id>)에도 저장해, 다른 화면에 다녀와도 그대로 남는다.
 - ROI 통계 기준: 원본 픽셀 값(rescale 적용, windowing 전).
 - 캐시: 파일 읽기와 windowing 결과를 (image_id, sha256, ...)를 키로 캐시한다. 권한 검사는 캐시 밖에서 매번 한다.
 """
@@ -36,11 +39,11 @@ from app.core.viewer import (
     MAX_ZOOM,
     MIN_ZOOM,
     MeasureOverlay,
-    overlay_boxes,
-    overlay_measurements,
+    ViewWindow,
+    render_view,
     roi_to_dict,
     stats_to_dict,
-    zoom_image,
+    view_window,
 )
 from app.core.windowing import WindowingError, apply_window, default_window
 from app.services.ai_inference import DISCLAIMER as AI_DISCLAIMER
@@ -150,7 +153,7 @@ def render_viewer_page() -> None:
         return
 
     labels = {img.image_id: f"{n}번째 영상 ({img.image_id[:8]})" for n, img in enumerate(images, 1)}
-    image_id = st.selectbox("영상", list(labels), format_func=labels.get) if len(images) > 1 else images[0].image_id
+    image_id = _pick_image(case.case_id, labels) if len(images) > 1 else images[0].image_id
     image = next(i for i in images if i.image_id == image_id)
 
     try:
@@ -172,6 +175,7 @@ def render_viewer_page() -> None:
     width = c2.slider("폭 (대비)", step, wmax, float(d_width), step=step, key=f"width-{image.image_id}")
     zoom = c3.slider("확대·축소", MIN_ZOOM, MAX_ZOOM, 1.0, step=0.25, key=f"zoom-{image.image_id}")
     st.caption(f"DICOM 기본값: 중심 {d_level:g}, 폭 {d_width:g} · 영상 크기 {dicom.meta.columns}×{dicom.meta.rows}px")
+    window = _view_controls(image, dicom, zoom)
 
     try:
         gray = _cached_window(image.image_id, image.sha256, level, width, dicom)
@@ -192,7 +196,7 @@ def render_viewer_page() -> None:
     boxes = [Box(a.x, a.y, a.width, a.height) for a in annotations]
     roi = st.session_state.get(f"roi-{image.image_id}")
 
-    left, right = st.columns([3, 1])
+    left, right = st.columns([2, 1])  # 오른쪽(AI·박스·측정) 칸이 너무 좁으면 글자가 한두 자씩 줄바꿈된다
     with right:
         _render_ai(repo, storage, actor, case, image)
         st.markdown("#### 박스 (정답 표시)")
@@ -216,27 +220,54 @@ def render_viewer_page() -> None:
     with tab_roi:
         roi = _render_roi(image, dicom)
     with tab_run:
-        _render_processing(repo, storage, actor, case, image, dicom, gray, level, width, zoom, boxes, roi)
+        _render_processing(repo, storage, actor, case, image, dicom, gray, level, width, window, boxes, roi)
     with tab_hist:
-        _render_history(repo, storage, actor, image, zoom)
+        _render_history(repo, storage, actor, image, window)
 
     with viewer_slot:
         st.markdown("#### 원본 영상")
         rois = [Box(*map(float, (roi["x"], roi["y"], roi["width"], roi["height"])))] if roi else []
         overlays = [_to_overlay(m) for m in measurements] + ([pending] if pending else [])
-        _show(gray, zoom, boxes, rois, overlays)
+        _show(gray, window, boxes, rois, overlays)
         st.caption("노란 박스: 정답 표시 · 하늘색 박스: 지정한 ROI · 분홍색: 저장된 측정 · 초록색: 저장 전 미리보기")
 
 
+def _pick_image(case_id: str, labels: dict[str, str]) -> str:
+    """영상 선택. 다른 화면에 다녀와도 고른 영상이 남도록 위젯 밖 키에도 저장한다.
+
+    Streamlit은 화면에 그려지지 않은 위젯의 값을 지우므로, 다시 그릴 때 저장해 둔 값으로 되돌린다.
+    """
+    widget_key, saved_key = f"img-{case_id}", f"viewer-image-{case_id}"
+    if widget_key not in st.session_state and st.session_state.get(saved_key) in labels:
+        st.session_state[widget_key] = st.session_state[saved_key]
+    image_id = st.selectbox("영상", list(labels), format_func=labels.get, key=widget_key)
+    st.session_state[saved_key] = image_id
+    return image_id
+
+
+def _view_controls(image, dicom: DicomImage, zoom: float) -> ViewWindow:
+    """확대했을 때 보이는 위치를 고르는 슬라이더(가운데 50%). 축소·원래 크기면 전체를 보여 준다."""
+    cx = cy = 0.5
+    if zoom > 1:
+        p1, p2 = st.columns(2)
+        cx = p1.slider("가로 위치 (왼쪽 → 오른쪽)", 0, 100, 50, step=5, format="%d%%", key=f"panx-{image.image_id}") / 100
+        cy = p2.slider("세로 위치 (위 → 아래)", 0, 100, 50, step=5, format="%d%%", key=f"pany-{image.image_id}") / 100
+    rows, cols = dicom.pixels.shape[:2]
+    window = view_window(cols, rows, zoom, cx, cy)
+    if zoom > 1:
+        st.caption(
+            f"확대 중: 원본 가로 {window.x0}–{window.x0 + window.width}, 세로 {window.y0}–{window.y0 + window.height} 영역을 보고 있습니다."
+        )
+    return window
+
+
 def _show(
-    gray, zoom: float, boxes: list[Box] | None = None, rois: list[Box] | None = None,
+    gray, window: ViewWindow, boxes: list[Box] | None = None, rois: list[Box] | None = None,
     measures: list[MeasureOverlay] | None = None,
 ) -> None:
-    rgb = overlay_boxes(zoom_image(gray, zoom), boxes or [], zoom, rois=rois)
-    if measures:
-        rgb = overlay_measurements(rgb, measures, zoom)
-    with st.container(height=min(700, rgb.shape[0] + 20)):
-        st.image(rgb, width=rgb.shape[1])
+    """보이는 영역만 일정한 너비로 그린다(칸이 더 좁으면 Streamlit이 칸 너비에 맞춰 줄인다)."""
+    rgb = render_view(gray, window, boxes, rois=rois, measures=measures)
+    st.image(rgb, width=rgb.shape[1])
 
 
 # ---------------------------------------------------------------- 측정
@@ -311,7 +342,7 @@ def _render_measure_tool(repo, storage, actor, case, image, dicom) -> MeasureOve
         st.info("측정은 관리자와 담당 검토자만 추가·삭제할 수 있습니다. 저장된 측정은 영상과 목록에서 볼 수 있습니다.")
         return None
     cols, rows = dicom.meta.columns, dicom.meta.rows
-    st.caption(f"좌표는 원본 픽셀 기준입니다. (가로 0~{cols}, 세로 0~{rows}, 왼쪽 위가 원점)")
+    st.caption(f"좌표는 원본 픽셀 기준입니다. (가로 0–{cols}, 세로 0–{rows}, 왼쪽 위가 원점)")
     kind = st.radio(
         "도구", [KIND_DISTANCE, KIND_AREA], format_func=MEASURE_KIND_LABELS.get, horizontal=True,
         key=f"mkind-{image.image_id}",
@@ -367,7 +398,7 @@ def _render_box_editor(repo, storage, actor, case, image, annotations, dicom) ->
     if not can(actor, ANNOTATION_EDIT, case):
         st.info("박스는 관리자와 담당 검토자만 고칠 수 있습니다.")
         return
-    st.caption(f"좌표는 원본 픽셀 기준입니다. (가로 0~{dicom.meta.columns}, 세로 0~{dicom.meta.rows}, 왼쪽 위가 원점)")
+    st.caption(f"좌표는 원본 픽셀 기준입니다. (가로 0–{dicom.meta.columns}, 세로 0–{dicom.meta.rows}, 왼쪽 위가 원점)")
     options = [None, *[a.annotation_id for a in annotations]]
     names = {a.annotation_id: f"{n}. {a.label} ({a.x:g}, {a.y:g}, {a.width:g}×{a.height:g})" for n, a in enumerate(annotations, 1)}
     chosen = st.selectbox(
@@ -424,11 +455,11 @@ def _render_roi(image, dicom) -> dict | None:
         st.session_state.pop(key, None)
         st.error(f"ROI를 사용할 수 없습니다. {err}")
         return None
-    m = st.columns(4)
+    m = st.columns(3)
     m[0].metric("평균", f"{stats.mean:.2f}")
     m[1].metric("표준편차", f"{stats.std:.2f}")
     m[2].metric("면적(픽셀)", f"{stats.area}")
-    m[3].metric("최소~최대", f"{stats.min:g}~{stats.max:g}")
+    st.caption(f"최솟값 {stats.min:g} · 최댓값 {stats.max:g}")
     roi = roi_to_dict(x, y, w, h)
     st.session_state[key] = roi
     with st.expander("처리 이력에 넣는 형태 (roi, features)"):
@@ -439,7 +470,7 @@ def _render_roi(image, dicom) -> dict | None:
 # ---------------------------------------------------------------- 영상 처리
 
 
-def _render_processing(repo, storage, actor, case, image, dicom, gray, level, width, zoom, boxes, roi) -> None:
+def _render_processing(repo, storage, actor, case, image, dicom, gray, level, width, window, boxes, roi) -> None:
     if not can(actor, RUN_EXECUTE, case):
         st.info("처리 실행은 관리자와 담당 검토자만 할 수 있습니다. 이력 탭에서 이전 결과는 볼 수 있습니다.")
         return
@@ -482,25 +513,25 @@ def _render_processing(repo, storage, actor, case, image, dicom, gray, level, wi
         st.session_state.pop(last_key, None)
         st.error(err.message)
         return
-    window = run.params.get("window") or {}
-    if "level" in window and "width" in window:
+    used = run.params.get("window") or {}  # 실행할 때의 windowing 값 (보이는 영역 `window`와 다르다)
+    if "level" in used and "width" in used:
         st.caption(
-            f"최근 실행 결과입니다. 결과는 실행할 때의 windowing(중심 {window['level']:g}, 폭 {window['width']:g})으로, "
+            f"최근 실행 결과입니다. 결과는 실행할 때의 windowing(중심 {used['level']:g}, 폭 {used['width']:g})으로, "
             "원본은 지금 슬라이더 값으로 보입니다."
         )
     else:
         st.caption("최근 실행 결과입니다.")
-    _compare(gray, result, zoom, boxes, run)
+    _compare(gray, result, window, boxes, run)
 
 
-def _compare(original, result, zoom, boxes, run) -> None:
+def _compare(original, result, window: ViewWindow, boxes, run) -> None:
     a, b = st.columns(2)
     with a:
         st.markdown("**원본 (windowing 적용)**")
-        _show(original, zoom, boxes)
+        _show(original, window, boxes)
     with b:
         st.markdown(f"**결과 · {ALGORITHM_LABELS.get(run.algorithm, run.algorithm)}**")
-        _show(result, zoom)
+        _show(result, window)
     st.json({"params": run.params, "roi": run.roi, "features": run.features, "version": run.version})
 
 
@@ -517,12 +548,10 @@ def _render_ai(repo, storage, actor, case, image) -> None:
 
     if can(actor, AI_INFER, case):
         with st.expander("임계값 설정"):
-            suspect = st.number_input(
-                "의심 기준 (이 점수 이상이면 의심)", 0.0, 1.0, 0.5, step=0.05, key=f"ai-suspect-{image.image_id}"
-            )
-            normal = st.number_input(
-                "정상 기준 (이 점수 미만이면 정상)", 0.0, 1.0, 0.3, step=0.05, key=f"ai-normal-{image.image_id}"
-            )
+            st.caption("의심: 이 점수 이상 · 정상: 이 점수 미만 · 그 사이는 보류")
+            t1, t2 = st.columns(2)
+            suspect = t1.number_input("의심 기준", 0.0, 1.0, 0.5, step=0.05, key=f"ai-suspect-{image.image_id}")
+            normal = t2.number_input("정상 기준", 0.0, 1.0, 0.3, step=0.05, key=f"ai-normal-{image.image_id}")
         if st.button("AI 추론", key=f"ai-run-{image.image_id}", type="primary", use_container_width=True):
             try:
                 with st.spinner("AI 추론 중입니다... 처음 실행은 모델을 불러오느라 시간이 더 걸립니다."):
@@ -563,6 +592,8 @@ def _show_ai_result(run) -> None:
     st.markdown(f"판정: **:{color}[{view.judgment_label}]**")
     st.caption(f"모델: {view.model} · 가중치 {view.weights}")
     st.caption(f"임계값: 의심 ≥ {view.suspect_threshold} / 정상 < {view.normal_threshold}")
+    if view.input_scaling == classifier.MINMAX:
+        st.caption("⚠️ 이 영상은 밝기 범위를 영상별로 맞춰 계산했습니다. 다른 영상과 점수를 비교할 때 주의해 주세요.")
     when = run.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S")
     took = "" if view.inference_seconds is None else f" · 추론 {view.inference_seconds:.2f}초"
     if view.model_load_seconds and view.model_load_seconds >= 0.5:  # 서버에서 처음 불러올 때만 보인다
@@ -579,7 +610,7 @@ def _ai_summary(run) -> str:
 # ---------------------------------------------------------------- 이력
 
 
-def _render_history(repo, storage, actor, image, zoom) -> None:
+def _render_history(repo, storage, actor, image, window: ViewWindow) -> None:
     try:
         runs = list_image_runs(repo, actor, image.image_id)
     except (ProcessingError, PermissionDenied) as err:
@@ -621,5 +652,5 @@ def _render_history(repo, storage, actor, image, zoom) -> None:
     except (ProcessingError, PermissionDenied) as err:
         st.error(err.message)
         return
-    _show(result, zoom)
+    _show(result, window)
     st.json({"params": run.params, "roi": run.roi, "features": run.features})
