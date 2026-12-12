@@ -1091,3 +1091,28 @@ def test_알_수_없는_종류는_거부(repo, image, kind):
     with pytest.raises(InvalidValueError):
         _run(repo, image, kind=kind)
     assert repo.list_runs(image.image_id) == []
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+def test_AI_추론_기록은_결과_경로_없이_저장된다(repo, image, empty):
+    from app.services.repo import RUN_KIND_AI
+
+    r = _run(repo, image, kind=RUN_KIND_AI, result_path=empty, roi=None)
+    got = repo.get_run(r.run_id)
+    assert got == r and got.result_path == "" and got.kind == RUN_KIND_AI
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+def test_영상_처리_기록은_결과_경로가_없으면_거부(repo, image, empty):
+    with pytest.raises(InvalidValueError):
+        _run(repo, image, result_path=empty)
+    assert repo.list_runs(image.image_id) == []
+
+
+@pytest.mark.parametrize("bad", ["../x.png", "/abs.png", "a\\b.png"])
+def test_AI_추론_기록도_결과_경로를_적으면_같은_규칙으로_검사한다(repo, image, bad):
+    from app.services.repo import RUN_KIND_AI
+
+    with pytest.raises(InvalidValueError):
+        _run(repo, image, kind=RUN_KIND_AI, result_path=bad)
+    assert repo.list_runs(image.image_id) == []
