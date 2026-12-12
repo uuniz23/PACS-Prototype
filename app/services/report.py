@@ -5,6 +5,7 @@
   쓴 영상 처리 run_id와 AI run_id는 meta에 남긴다.
 - 권한: 관리자와 그 케이스의 담당 검토자(`status.change`와 같은 규칙). 권한표에 리포트 행이 없어 이렇게 정했다.
 - 완료 조건: 종류 report인 글이 하나 이상 있어야 한다(`ensure_report_written`, 완료 처리 서비스가 부른다).
+- AI 칸: AI 추론 기록(kind=ai_classification)의 아래 `AI_*` 키를 읽는다. AI 추론 화면(Task 14)은 이 이름으로 저장한다.
 이 파일은 streamlit을 import하지 않는다.
 """
 
@@ -13,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from app.core.notes import NoteThread, build_threads, filter_threads
 from app.core.report import (
@@ -41,6 +42,22 @@ from app.services.repo import (
 
 REPORT_REQUIRED_MESSAGE = "리포트를 먼저 작성해 주세요."
 
+# AI 추론 기록에서 리포트가 읽는 키 (Task 14는 이 상수를 import해서 저장한다)
+AI_FEATURE_MODEL = "model"  # features: 모델 이름 (없으면 run.algorithm)
+AI_FEATURE_SCORE = "score"  # features: 0~1 점수
+AI_FEATURE_JUDGMENT = "judgment"  # features: "suspect" / "normal" / "hold"
+AI_PARAM_SUSPECT = "suspect_threshold"  # params: 이 점수 이상이면 의심
+AI_PARAM_NORMAL = "normal_threshold"  # params: 이 점수 이하이면 정상
+AI_JUDGMENT_LABELS = {"suspect": "폐렴 의심", "normal": "정상", "hold": "판단 보류"}
+
+
+class ReportSources(NamedTuple):
+    """리포트에 넣을 수 있는 기록. 화면은 한 번 모아서 목록과 미리보기에 함께 쓴다."""
+
+    case: CaseRecord
+    processing: list[tuple[str, RunRecord]]  # [(영상 이름, 영상 처리 run)] 오래된 순
+    ai: list[tuple[str, RunRecord]]  # 영상마다 가장 최근 AI 추론 run
+
 
 @dataclass(frozen=True)
 class ReportDraft:
@@ -61,7 +78,7 @@ def _email(repo: Repo, cache: dict[str, str], uid: str | None) -> str:
 def _threshold_text(params: dict[str, Any], features: dict[str, Any]) -> str:
     src = {**features, **params}
     parts = []
-    for key, name in (("suspect_threshold", "의심"), ("normal_threshold", "정상"), ("threshold", "기준")):
+    for key, name in ((AI_PARAM_SUSPECT, "의심"), (AI_PARAM_NORMAL, "정상"), ("threshold", "기준")):
         if src.get(key) is not None:
             parts.append(f"{name} {src[key]}")
     return " / ".join(parts)
@@ -69,20 +86,24 @@ def _threshold_text(params: dict[str, Any], features: dict[str, Any]) -> str:
 
 def _ai_row(run: RunRecord, label: str) -> ReportAi:
     f = run.features
-    score = f.get("score")
+    score = f.get(AI_FEATURE_SCORE)
+    judgment = str(f.get(AI_FEATURE_JUDGMENT) or f.get("verdict") or "")
     return ReportAi(
         run_id=run.run_id,
         image_label=label,
-        model=str(f.get("model") or f.get("model_name") or run.algorithm),
+        model=str(f.get(AI_FEATURE_MODEL) or f.get("model_name") or run.algorithm),
         score=None if score is None else (round(score, 4) if isinstance(score, float) else score),
-        judgment=str(f.get("judgment") or f.get("verdict") or ""),
+        judgment=AI_JUDGMENT_LABELS.get(judgment, judgment),
         thresholds=_threshold_text(run.params, f),
         created_at=run.created_at,
     )
 
 
-def collect_report_runs(repo: Repo, actor: Any, case_id: str) -> tuple[CaseRecord, list[tuple[str, RunRecord]], list[tuple[str, RunRecord]]]:
-    """(케이스, 영상 처리 기록 [(영상 이름, run)] 오래된 순, 영상마다 가장 최근 AI 기록)."""
+def collect_report_runs(repo: Repo, actor: Any, case_id: str) -> ReportSources:
+    """(케이스, 영상 처리 기록 [(영상 이름, run)] 오래된 순, 영상마다 가장 최근 AI 기록).
+
+    영상 목록과 영상마다 처리 기록을 읽으므로, 한 화면에서 여러 번 부르지 말고 결과를 넘겨 쓴다.
+    """
     case = get_visible_case(repo, actor, case_id)
     require(actor, STATUS_CHANGE, case)
     processing: list[tuple[str, RunRecord]] = []
@@ -95,7 +116,7 @@ def collect_report_runs(repo: Repo, actor: Any, case_id: str) -> tuple[CaseRecor
             ai.append((label, latest_ai))
         processing += [(label, r) for r in reversed(runs) if r.kind == RUN_KIND_IMAGE]
     processing.sort(key=lambda pair: pair[1].created_at)
-    return case, processing, ai
+    return ReportSources(case, processing, ai)
 
 
 def build_report_draft(
@@ -107,16 +128,24 @@ def build_report_draft(
     verdict: str = "",
     opinion: str = "",
     now: datetime | None = None,
+    sources: ReportSources | None = None,
 ) -> ReportDraft:
     """리포트 본문을 만든다(저장하지 않는다. 미리보기와 저장이 같은 함수를 쓴다).
 
     `run_ids`는 넣을 영상 처리 실행(None이면 전부). 이 케이스의 실행이 아닌 ID는 NoteError.
+    `sources`는 이미 모은 `collect_report_runs` 결과(없으면 여기서 모은다). 다시 읽지 않기 위한 것이다.
     """
     if verdict not in VERDICTS:
         raise NoteError(f"알 수 없는 판정입니다: {verdict}")
     if not isinstance(opinion, str) or len(opinion) > MAX_NOTE_CHARS:
         raise NoteError(f"소견은 {MAX_NOTE_CHARS:,}자 이하로 써 주세요.")
-    case, processing, ai = collect_report_runs(repo, actor, case_id)
+    if sources is None:
+        sources = collect_report_runs(repo, actor, case_id)
+    elif sources.case.case_id != case_id:
+        raise NoteError("다른 케이스의 기록으로 리포트를 만들 수 없습니다.")
+    else:
+        require(actor, STATUS_CHANGE, sources.case)  # 넘겨받은 기록이어도 권한은 다시 본다
+    case, processing, ai = sources
     if run_ids is not None:
         chosen = set(run_ids)
         unknown = chosen - {r.run_id for _, r in processing}

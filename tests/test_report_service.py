@@ -8,8 +8,14 @@ from app.core.report import DISCLAIMER, NO_AI_TEXT
 from app.services.notes import NoteError
 from app.services.permissions import PermissionDenied
 from app.services.report import (
+    AI_FEATURE_JUDGMENT,
+    AI_FEATURE_MODEL,
+    AI_FEATURE_SCORE,
+    AI_PARAM_NORMAL,
+    AI_PARAM_SUSPECT,
     REPORT_REQUIRED_MESSAGE,
     build_report_draft,
+    collect_report_runs,
     ensure_report_written,
     has_report,
     latest_report,
@@ -126,3 +132,34 @@ def test_리포트가_없으면_완료_조건에서_거부하고_있으면_통�
     save_report(repo, REVIEWER, case.case_id, now=NOW)
     ensure_report_written(repo, case.case_id)
     assert has_report(repo, case.case_id)
+
+
+def test_AI_키_상수로_저장한_기록이_리포트에_한국어_판정으로_나온다(repo, case):
+    img = add_image(repo, case)
+    add_run(repo, img, "densenet121-res224-rsna", kind=RUN_KIND_AI, key="ai",
+            params={AI_PARAM_SUSPECT: 0.5, AI_PARAM_NORMAL: 0.3},
+            features={AI_FEATURE_MODEL: "densenet121-res224-rsna", AI_FEATURE_SCORE: 0.81234, AI_FEATURE_JUDGMENT: "suspect"})
+    ai_part = build_report_draft(repo, REVIEWER, case.case_id, now=NOW).body.split("## AI 추론 결과")[1].split("##")[0]
+    assert "densenet121-res224-rsna" in ai_part and "0.8123" in ai_part and "의심 0.5 / 정상 0.3" in ai_part
+    assert "폐렴 의심" in ai_part and "| suspect |" not in ai_part
+
+
+def test_모아_둔_기록을_넘기면_처리_기록을_다시_읽지_않는다(repo, case):
+    img = add_image(repo, case)
+    run = add_run(repo, img, "median", key="k1")
+    sources = collect_report_runs(repo, REVIEWER, case.case_id)
+    calls = []
+    original = repo.list_runs
+    repo.list_runs = lambda *a, **kw: calls.append(a) or original(*a, **kw)
+    draft = build_report_draft(repo, REVIEWER, case.case_id, now=NOW, sources=sources)
+    assert calls == [] and draft.run_ids == (run.run_id,)
+    assert draft.body == build_report_draft(repo, REVIEWER, case.case_id, now=NOW).body  # 결과는 같다
+
+
+def test_넘겨받은_기록도_케이스와_권한을_다시_확인한다(repo, case):
+    sources = collect_report_runs(repo, REVIEWER, case.case_id)
+    other = repo.create_case(exam_type="chest_xray_pa", registrant_uid="u1")
+    with pytest.raises(NoteError):
+        build_report_draft(repo, ADMIN, other.case_id, now=NOW, sources=sources)
+    with pytest.raises(PermissionDenied):
+        build_report_draft(repo, OTHER_REVIEWER, case.case_id, now=NOW, sources=sources)

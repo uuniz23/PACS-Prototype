@@ -160,11 +160,11 @@ def _render_report(repo, actor, case) -> None:
 
     st.markdown("#### 리포트 작성" if thread is None else "#### 리포트 다시 쓰기 (새 판으로 저장)")
     try:
-        _, processing, _ = collect_report_runs(repo, actor, case.case_id)
+        sources = collect_report_runs(repo, actor, case.case_id)  # 한 번만 읽고 목록·미리보기에 같이 쓴다
     except (PermissionDenied, CaseError) as err:
         st.error(err.message)
         return
-    names = {r.run_id: f"{label} · {r.algorithm} {r.version} · {_when(r.created_at)}" for label, r in processing}
+    names = {r.run_id: f"{label} · {r.algorithm} {r.version} · {_when(r.created_at)}" for label, r in sources.processing}
     run_ids = st.multiselect(
         "리포트에 넣을 처리 실행 (기본은 전부)", list(names), default=list(names), format_func=names.get,
         key=f"report-runs-{case.case_id}",
@@ -172,7 +172,9 @@ def _render_report(repo, actor, case) -> None:
     verdict = st.selectbox("검토자 판정", list(VERDICTS), format_func=VERDICTS.get, key=f"report-verdict-{case.case_id}")
     opinion = st.text_area("소견", max_chars=MAX_NOTE_CHARS, key=f"report-opinion-{case.case_id}")
     try:
-        draft = build_report_draft(repo, actor, case.case_id, run_ids=run_ids, verdict=verdict, opinion=opinion)
+        draft = build_report_draft(
+            repo, actor, case.case_id, run_ids=run_ids, verdict=verdict, opinion=opinion, sources=sources
+        )
     except (NoteError, PermissionDenied, CaseError) as err:
         st.error(err.message)
         return
