@@ -73,6 +73,14 @@ def auto_window(pixels: np.ndarray) -> tuple[float, float]:
     return (low + high) / 2.0, width
 
 
+def default_window(image: DicomImage) -> tuple[float, float]:
+    """처음 보여 줄 (level, width). 헤더의 WindowCenter/WindowWidth, 없으면 auto_window."""
+    meta = image.meta
+    if meta.window_center is not None and meta.window_width is not None and meta.window_width > 0:
+        return meta.window_center, meta.window_width
+    return auto_window(image.pixels)
+
+
 def render(
     image: DicomImage,
     level: float | None = None,
@@ -85,11 +93,7 @@ def render(
     MONOCHROME1 영상은 자동으로 밝기를 뒤집어 MONOCHROME2처럼 보이게 한다.
     """
     if level is None or width is None:
-        meta = image.meta
-        if meta.window_center is not None and meta.window_width is not None and meta.window_width > 0:
-            default_level, default_width = meta.window_center, meta.window_width
-        else:
-            default_level, default_width = auto_window(image.pixels)
+        default_level, default_width = default_window(image)
         level = default_level if level is None else level
         width = default_width if width is None else width
     return apply_window(image.pixels, level, width, invert=image.meta.is_monochrome1)
