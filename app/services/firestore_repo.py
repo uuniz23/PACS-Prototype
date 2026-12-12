@@ -53,6 +53,7 @@ from app.services.repo import (
     HistoryRecord,
     ImageRecord,
     InvalidValueError,
+    NOTE_KIND_MEMO,
     NoteRecord,
     NotFoundError,
     RoleChangeRecord,
@@ -66,6 +67,8 @@ from app.services.repo import (
     require_box,
     require_doc_id,
     require_limit,
+    require_note_kind,
+    require_note_meta,
     require_rel_path,
     require_role,
     require_run_kind,
@@ -176,6 +179,9 @@ def _note(d: dict) -> NoteRecord:
         body=d["body"],
         author_uid=d["author_uid"],
         created_at=_dt(d["created_at"]),
+        kind=d.get("kind", NOTE_KIND_MEMO),  # kind가 생기기 전에 저장된 글은 메모다
+        replaces_note_id=d.get("replaces_note_id"),
+        meta=copy.deepcopy(d.get("meta") or {}),
     )
 
 
@@ -651,16 +657,34 @@ class FirestoreRepo:
 
     # ------------------------------------------------------------ notes
 
-    def add_note(self, *, case_id: str, body: str, author_uid: str) -> NoteRecord:
+    def add_note(
+        self,
+        *,
+        case_id: str,
+        body: str,
+        author_uid: str,
+        kind: str = NOTE_KIND_MEMO,
+        replaces_note_id: str | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> NoteRecord:
         require_text(body, "body")
         require_text(author_uid, "author_uid")
+        require_note_kind(kind)
+        meta = require_note_meta(meta)
         self._need("cases", case_id, "case_id")
+        if replaces_note_id is not None:
+            old_data = self._get_dict("notes", replaces_note_id)
+            if old_data is None or old_data.get("case_id") != case_id or old_data.get("kind", NOTE_KIND_MEMO) != kind:
+                raise InvalidValueError("replaces_note_id는 같은 케이스·같은 종류의 기존 글이어야 합니다.")
         data = {
             "note_id": new_id(),
             "case_id": case_id,
             "body": body,
             "author_uid": author_uid,
             "created_at": utcnow(),
+            "kind": kind,
+            "replaces_note_id": replaces_note_id,
+            "meta": copy.deepcopy(meta),
         }
         self._doc("notes", data["note_id"]).set(data)
         return _note(data)
