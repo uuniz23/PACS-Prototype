@@ -60,6 +60,14 @@ def test_저장되는_문서의_컬렉션과_필드(repo, db):
     assert set(db.raw("notes")[note.note_id]) == {
         "note_id", "case_id", "body", "author_uid", "created_at", "kind", "replaces_note_id", "meta",
     }
+    m = repo.add_measurement(
+        image_id=img.image_id, kind="distance", coords={"x1": 0, "y1": 0, "x2": 3, "y2": 4}, value=2.5, unit="mm",
+        pixel_spacing=(0.5, 0.5), author_uid="u1",
+    )
+    assert set(db.raw("measurements")[m.measurement_id]) == {
+        "measurement_id", "image_id", "kind", "coords", "value", "unit", "width", "height", "pixel_spacing",
+        "author_uid", "created_at",
+    }
     assert set(db.raw("users")["u1"]) == {"uid", "email", "role", "created_at"}
     (hist,) = db.raw("history").values()
     assert set(hist) == {"case_id", "event", "from_status", "to_status", "actor_uid", "reason", "created_at"}
@@ -76,7 +84,7 @@ def test_prefix를_주면_그_이름의_컬렉션에만_쓴다(db):
     c = repo.create_case(exam_type="t", registrant_uid="u")
     assert db.raw("cases") == {}  # 진짜 이름의 컬렉션은 비어 있다
     assert list(db.raw("test_ab12_cases")) == [c.case_id]
-    assert "test_ab12_history" in repo.collection_names and len(repo.collection_names) == 8
+    assert "test_ab12_history" in repo.collection_names and len(repo.collection_names) == 9
     assert FirestoreRepo(db, sdk=FAKE_SDK).get_case(c.case_id) is None
 
 

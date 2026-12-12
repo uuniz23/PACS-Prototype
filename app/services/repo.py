@@ -71,6 +71,10 @@ NOTE_KIND_REPORT = "report"  # 요약 리포트
 NOTE_KIND_RESUBMIT = "resubmit"  # 재제출 보완 메모
 NOTE_KINDS = (NOTE_KIND_MEMO, NOTE_KIND_REPORT, NOTE_KIND_RESUBMIT)
 
+# measurements(거리·넓이 측정)의 종류와 단위. 값 자체는 app/core/measure.py와 같다.
+MEASURE_KINDS = ("distance", "area")
+MEASURE_UNITS = ("mm", "mm2", "px", "px2")
+
 DEFAULT_LIST_LIMIT = 100  # 무료 요금제의 읽기 한도 때문에 목록은 항상 개수를 제한한다.
 
 
@@ -140,6 +144,28 @@ class AnnotationRecord:
     author_uid: str
     created_at: datetime
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class MeasurementRecord:
+    """거리·넓이 측정 한 건. 좌표와 계산값은 측정한 당시의 값 그대로다(나중에 다시 계산하지 않는다).
+
+    coords  distance: {"x1","y1","x2","y2"}, area: {"x","y","width","height"} (모두 원본 픽셀 좌표)
+    value   계산값(unit 단위). area는 넓이, width·height는 폭·높이(distance는 None)
+    pixel_spacing  계산에 쓴 (행 간격, 열 간격) mm. 없었으면 None(픽셀 단위로 계산)
+    """
+
+    measurement_id: str
+    image_id: str
+    kind: str
+    coords: dict[str, float]
+    value: float
+    unit: str
+    width: float | None
+    height: float | None
+    pixel_spacing: tuple[float, float] | None
+    author_uid: str
+    created_at: datetime
 
 
 @dataclass(frozen=True)
@@ -314,6 +340,64 @@ def require_box(x: object, y: object, width: object, height: object) -> tuple[fl
     return bx, by, bw, bh
 
 
+_MEASURE_COORD_KEYS = {
+    "distance": ("x1", "y1", "x2", "y2"),
+    "area": ("x", "y", "width", "height"),
+}
+
+
+def _finite(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value in (
+        float("inf"), float("-inf")
+    ):
+        raise InvalidValueError(f"{name}은(는) 유한한 숫자여야 합니다: {value!r}")
+    return float(value)
+
+
+def require_measurement(
+    kind: object,
+    coords: object,
+    value: object,
+    unit: object,
+    width: object,
+    height: object,
+    pixel_spacing: object,
+) -> tuple[str, dict[str, float], float, str, float | None, float | None, tuple[float, float] | None]:
+    """측정 값을 검사해 정리한 튜플을 돌려준다(kind, coords, value, unit, width, height, pixel_spacing)."""
+    if kind not in MEASURE_KINDS:
+        raise InvalidValueError(f"kind는 {MEASURE_KINDS} 중 하나여야 합니다: {kind!r}")
+    if unit not in MEASURE_UNITS:
+        raise InvalidValueError(f"unit은 {MEASURE_UNITS} 중 하나여야 합니다: {unit!r}")
+    # 거리는 mm·px, 넓이는 mm2·px2만 짝이 맞는다.
+    if (kind == "distance") != (unit in ("mm", "px")):
+        raise InvalidValueError(f"{kind}에는 {unit} 단위를 쓸 수 없습니다.")
+    keys = _MEASURE_COORD_KEYS[kind]
+    if not isinstance(coords, dict) or set(coords) != set(keys):
+        raise InvalidValueError(f"{kind}의 coords 키는 {keys}여야 합니다: {coords!r}")
+    clean = {k: _finite(coords[k], f"coords.{k}") for k in keys}
+    if any(v < 0 for v in clean.values()):
+        raise InvalidValueError("좌표는 0 이상이어야 합니다.")
+    val = _finite(value, "value")
+    if val <= 0:
+        raise InvalidValueError("value는 0보다 커야 합니다.")
+    if kind == "distance":
+        if width is not None or height is not None:
+            raise InvalidValueError("거리 측정에는 width, height가 없습니다.")
+        w = h = None
+    else:
+        w, h = _finite(width, "width"), _finite(height, "height")
+        if w <= 0 or h <= 0:
+            raise InvalidValueError("width, height는 0보다 커야 합니다.")
+    spacing = None
+    if pixel_spacing is not None:
+        if not isinstance(pixel_spacing, (tuple, list)) or len(pixel_spacing) != 2:
+            raise InvalidValueError("pixel_spacing은 (행 간격, 열 간격) 두 값이어야 합니다.")
+        spacing = (_finite(pixel_spacing[0], "pixel_spacing[0]"), _finite(pixel_spacing[1], "pixel_spacing[1]"))
+        if spacing[0] <= 0 or spacing[1] <= 0:
+            raise InvalidValueError("pixel_spacing은 0보다 커야 합니다.")
+    return kind, clean, val, unit, w, h, spacing  # type: ignore[return-value]
+
+
 def require_run_kind(kind: object) -> str:
     if kind not in RUN_KINDS:
         raise InvalidValueError(f"kind는 {RUN_KINDS} 중 하나여야 합니다: {kind!r}")
@@ -473,6 +557,36 @@ class Repo(Protocol):
 
     def list_annotations(self, image_id: str) -> list[AnnotationRecord]:
         """created_at 오름차순."""
+        ...
+
+    # ---- measurements (거리·넓이 측정)
+
+    def add_measurement(
+        self,
+        *,
+        image_id: str,
+        kind: str,
+        coords: dict[str, float],
+        value: float,
+        unit: str,
+        pixel_spacing: tuple[float, float] | None,
+        author_uid: str,
+        width: float | None = None,
+        height: float | None = None,
+    ) -> MeasurementRecord:
+        """측정 한 건을 저장한다. 없는 영상이면 `NotFoundError`, 값이 잘못되면 `InvalidValueError`.
+
+        거리: coords={"x1","y1","x2","y2"}, unit은 mm/px. 넓이: coords={"x","y","width","height"},
+        unit은 mm2/px2이고 폭·높이(width, height)가 꼭 있어야 한다.
+        """
+        ...
+
+    def list_measurements(self, image_id: str) -> list[MeasurementRecord]:
+        """created_at 오름차순."""
+        ...
+
+    def delete_measurement(self, measurement_id: str) -> None:
+        """없는 ID면 `NotFoundError`."""
         ...
 
     # ---- runs (처리 실행 기록)
