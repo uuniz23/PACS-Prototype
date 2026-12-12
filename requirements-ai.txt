@@ -2,6 +2,7 @@
 # torch는 CPU 전용으로 먼저 설치한다(README의 "AI 모델 설치"). 그냥 설치하면 Linux에서는 GPU용(수 GB)이 받아진다.
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 #   pip install -r requirements-ai.txt
-torch
-torchvision
-torchxrayvision>=1.2.0  # TorchXRayVision (Apache-2.0), 가중치 densenet121-res224-rsna
+# 확인한 버전(2026-12, Windows · Python 3.14.5): torch 2.15.0+cpu, torchxrayvision 1.5.7 → 이 버전 이상을 쓴다.
+torch>=2.15
+torchvision  # torch와 같은 인덱스에서 맞는 버전이 함께 설치된다
+torchxrayvision>=1.5.7  # TorchXRayVision (Apache-2.0), 가중치 densenet121-res224-rsna

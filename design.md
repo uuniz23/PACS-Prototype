@@ -19,7 +19,8 @@ app/
   components/           공통 화면 조각 (사이드바 등)
   core/                 순수 함수: DICOM 읽기, windowing, 알고리즘, ROI, 상태 전이, 검증, AI 판정·지표
   ai/                   AI 모델 호출 (torch, torchxrayvision은 여기서만 import)
-  services/             Firebase·파일 저장: auth, repo, storage, permissions
+  services/             Firebase·파일 저장과 기능별 규칙: auth, repo, storage, permissions, cases, images,
+                        annotations, processing, measurements, ai_inference, notes, report, user_admin
 tests/                  pytest
 ```
 
@@ -89,11 +90,13 @@ Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 
 | 상태 변경(검토 시작·완료·보완 요청) | `status.change` | 가능 | 내 담당만 가능 | 불가 |
 | 상태 변경(재제출) | `status.resubmit` | 가능 | 불가 | 보완 필요인 본인 등록 케이스만 |
 | 메모 작성 | `note.write` | 가능 | 내 담당만 가능 | 본인이 등록한 것만 |
+| 요약 리포트 작성 | `status.change` | 가능 | 내 담당만 가능 | 불가 |
 | 담당 배정 | `case.assign` | 가능 | 불가 | 불가 |
 | 재열기 | `case.reopen` | 가능 | 불가 | 불가 |
 | 역할 지정 | `user.manage` | 가능 | 불가 | 불가 |
 
 - 측정 추가·삭제는 박스 편집과 같은 권한(`annotation.edit`)이고, 측정 보기는 케이스 보기(`case.view`) 권한이다.
+- 요약 리포트는 완료 처리와 같은 사람(관리자, 그 케이스의 담당 검토자)이 쓰므로 `status.change` 권한을 쓴다. 리포트 보기는 `case.view`다.
 - 권한 검사는 서비스 계층에서 한다. Admin SDK는 Firestore 보안 규칙을 거치지 않기 때문이다.
 - `can(user, action, case)`는 True/False를 돌려주고, 서비스 함수는 시작 부분에서 `require(user, action, case)`를 호출해 불가하면 `PermissionDenied`를 낸다.
 - 화면에서 버튼을 숨기는 것은 편의일 뿐이며, 최종 검사는 항상 서비스 함수에서 한다.
@@ -106,5 +109,5 @@ Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 
 
 ## 7. 화면 흐름
 
-로그인 → 케이스 목록(검색) → 케이스 상세(뷰어: windowing, 박스 표시·수정, 처리 결과 비교, ROI) → 메모·리포트 → 이력
+로그인 → 케이스 목록(검색) → 케이스 상세(뷰어: windowing, 박스 표시·수정, 측정, ROI, 처리 결과 비교, AI 추론) → 검토(상태 변경, 메모·리포트) → 이력
 

@@ -11,13 +11,16 @@ import pytest
 
 from app.ai import classifier
 from app.ai.classifier import (
+    FIXED,
     INPUT_SIZE,
+    MINMAX,
     TARGET_LABEL,
     XRV_RANGE,
     AIInputError,
     AIUnavailableError,
     _to_probability,
     preprocess,
+    scaling_mode,
 )
 
 
@@ -115,6 +118,29 @@ def test_AI_패키지가_없으면_분명한_오류(monkeypatch):
         classifier.predict_from_input(object(), np.zeros((1, INPUT_SIZE, INPUT_SIZE), dtype=np.float32))
 
 
+@pytest.mark.parametrize(
+    ("pixels", "bits", "expected"),
+    [
+        (np.array([[0, 255]]), 8, FIXED),
+        (np.array([[0, 4095]]), 12, FIXED),
+        (np.array([[0, 256]]), 8, MINMAX),  # BitsStored 범위를 넘음
+        (np.array([[-1024, 3000]]), 16, MINMAX),  # rescale로 음수
+        (np.array([[0, 100]]), None, MINMAX),  # BitsStored 없음
+        (np.array([[0, 100]]), 0, MINMAX),
+    ],
+)
+def test_밝기_범위를_맞추는_방식(pixels, bits, expected):
+    assert scaling_mode(pixels, bits) == expected
+
+
+def test_전처리는_scaling_mode와_같은_기준을_쓴다():
+    pixels = np.array([[10, 20], [30, 40]], dtype=np.float32)
+    fixed = preprocess(np.kron(pixels, np.ones((128, 128))), bits_stored=8)  # 고정 범위: 10 → 0~255 기준
+    minmax = preprocess(np.kron(pixels, np.ones((128, 128))), bits_stored=None)  # 영상별: 10 → -1024
+    assert fixed.min() == pytest.approx((2 * 10 / 255 - 1) * XRV_RANGE, abs=2)
+    assert minmax.min() == pytest.approx(-XRV_RANGE, abs=2)
+
+
 # ---------------------------------------------------------------- 실제 모델 (설치된 PC에서만)
 
 
@@ -136,3 +162,31 @@ def test_실제_모델로_점수를_계산한다(real_model):
     pixels = rng.integers(0, 256, size=(512, 512)).astype(np.float32)
     score = classifier.predict_from_input(real_model, preprocess(pixels, bits_stored=8))
     assert 0.0 <= score <= 1.0
+
+
+def test_공식_전처리와_점수가_거의_같다(real_model):
+    """우리 전처리(numpy·OpenCV)와 TorchXRayVision 공식 예제(normalize → XRayCenterCrop → XRayResizer)의 점수 비교.
+
+    크기를 줄이는 방법(OpenCV INTER_AREA와 skimage resize)이 조금 달라 값이 완전히 같지는 않다.
+    점수 차이가 0.05 미만이면 같은 결과로 본다.
+    """
+    xrv = pytest.importorskip("torchxrayvision")
+    yy, xx = np.mgrid[0:600, 0:500]
+    pixels = (
+        120
+        + 60 * np.exp(-(((xx - 170) / 70) ** 2 + ((yy - 300) / 150) ** 2))
+        + 60 * np.exp(-(((xx - 330) / 70) ** 2 + ((yy - 300) / 150) ** 2))
+        - 40 * np.exp(-(((xx - 250) / 25) ** 2))
+    )
+    pixels = np.clip(pixels, 0, 255).astype(np.float32)
+    try:
+        official = xrv.datasets.normalize(pixels.copy(), 255)[None, ...]
+        official = xrv.datasets.XRayCenterCrop()(official)
+        official = xrv.datasets.XRayResizer(INPUT_SIZE)(official).astype(np.float32)
+    except Exception as err:  # 설치된 버전의 변환 API가 다른 경우
+        pytest.skip(f"공식 변환을 실행할 수 없습니다: {err}")
+    ours = preprocess(pixels, bits_stored=8)
+    assert ours.shape == official.shape
+    s_ours = classifier.predict_from_input(real_model, ours)
+    s_official = classifier.predict_from_input(real_model, official)
+    assert abs(s_ours - s_official) < 0.05, (s_ours, s_official)

@@ -101,6 +101,24 @@ class Metrics:
     def holds(self) -> int:
         return self.hold_positive + self.hold_negative
 
+    @property
+    def detection_rate(self) -> float | None:
+        """검출률(보류 포함): 정답 양성 중 의심으로 잡은 비율 = tp / (tp + fn + 양성 보류).
+
+        재현율은 보류를 빼고 계산하므로, 보류가 많으면 실제보다 좋아 보인다. 이 값과 같이 본다.
+        """
+        return _ratio(self.tp, self.tp + self.fn + self.hold_positive)
+
+    @property
+    def specificity(self) -> float | None:
+        """특이도(보류 제외): 정답 음성 중 정상으로 판정한 비율 = tn / (tn + fp)."""
+        return _ratio(self.tn, self.tn + self.fp)
+
+    @property
+    def negative_suspect_rate(self) -> float | None:
+        """음성 중 의심 비율(보류 포함): 정답 음성 중 의심으로 잘못 잡은 비율 = fp / (fp + tn + 음성 보류)."""
+        return _ratio(self.fp, self.fp + self.tn + self.hold_negative)
+
 
 def _ratio(num: int, den: int) -> float | None:
     return num / den if den else None

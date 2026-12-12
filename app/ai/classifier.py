@@ -42,6 +42,10 @@ TARGET_LABEL = "Pneumonia"  # model.pathologies에서 읽을 항목
 INPUT_SIZE = 224
 XRV_RANGE = 1024.0  # TorchXRayVision 입력 범위 [-1024, 1024]
 
+# 전처리 1단계에서 밝기 범위를 맞춘 방식 (scaling_mode)
+FIXED = "fixed"  # 0 ~ 2^BitsStored-1 고정 범위. 같은 장비의 영상끼리 같은 기준이다
+MINMAX = "minmax"  # 영상별 최솟값~최댓값. 영상 내용에 따라 점수가 달라질 수 있어 기록해 둔다
+
 
 class AIError(Exception):
     """AI 추론 오류의 공통 부모. `message`는 화면에 그대로 보여 줄 수 있는 문장이다."""
@@ -62,11 +66,23 @@ class AIInputError(AIError):
 # ---------------------------------------------------------------- 전처리 (torch 없음)
 
 
+def scaling_mode(pixels: np.ndarray, bits_stored: int | None) -> str:
+    """전처리에서 밝기 범위를 어떻게 맞출지: FIXED(BitsStored 범위 안) 또는 MINMAX(그 밖, rescale로 음수 등)."""
+    arr = np.asarray(pixels)
+    if arr.size == 0:
+        return MINMAX
+    lo, hi = float(arr.min()), float(arr.max())
+    if bits_stored and bits_stored > 0 and lo >= 0 and hi <= 2**bits_stored - 1:
+        return FIXED
+    return MINMAX
+
+
 def preprocess(pixels: np.ndarray, *, bits_stored: int | None = None, monochrome1: bool = False) -> np.ndarray:
     """픽셀 배열을 모델 입력 (1, 224, 224) float32, 값 범위 [-1024, 1024]로 바꾼다.
 
-    1. 값 범위 [0, maxval]로 맞춘다. 픽셀이 0 ~ 2^bits_stored-1 안이면 그 범위를 그대로 쓰고,
-       아니면(rescale 적용으로 음수가 있는 등) 최솟값~최댓값을 0~1로 늘린다.
+    1. 값 범위 [0, maxval]로 맞춘다. 픽셀이 0 ~ 2^bits_stored-1 안이면 그 범위를 그대로 쓰고(FIXED),
+       아니면(rescale 적용으로 음수가 있는 등) 최솟값~최댓값을 0~1로 늘린다(MINMAX, `scaling_mode`).
+       MINMAX는 영상 내용에 따라 점수가 흔들릴 수 있어, 추론 기록(features["input_scaling"])에 남긴다.
     2. MONOCHROME1(값이 클수록 어두움)이면 밝기를 뒤집어 MONOCHROME2처럼 만든다.
     3. [-1024, 1024]로 바꾼다 (xrv.datasets.normalize와 같은 식).
     4. 가운데를 정사각형으로 잘라 224×224로 줄인다 (XRayCenterCrop, XRayResizer와 같은 결과).
@@ -79,7 +95,7 @@ def preprocess(pixels: np.ndarray, *, bits_stored: int | None = None, monochrome
         raise AIInputError("영상에 숫자가 아닌 값이 있어 분석할 수 없습니다.")
 
     lo, hi = float(arr.min()), float(arr.max())
-    if bits_stored and bits_stored > 0 and lo >= 0 and hi <= 2**bits_stored - 1:
+    if scaling_mode(arr, bits_stored) == FIXED:
         maxval = float(2**bits_stored - 1)
     else:
         if hi == lo:

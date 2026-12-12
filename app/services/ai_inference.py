@@ -11,7 +11,8 @@
 기록하는 값
     algorithm = 모델 이름, version = 가중치 이름, roi = None
     params   = {suspect_threshold, normal_threshold}
-    features = {score, judgment, model, weights, target, inference_seconds, model_load_seconds}
+    features = {score, judgment, model, weights, target, input_scaling, inference_seconds, model_load_seconds}
+    input_scaling: 전처리에서 밝기를 맞춘 방식(fixed / minmax). minmax면 화면이 "점수가 흔들릴 수 있음"을 알린다.
     키 이름은 `app/services/report.py`의 AI_* 상수를 쓴다(요약 리포트가 같은 이름으로 읽는다).
 
 실패하면 `AIInferenceError`를 낸다. `reason`으로 이유를 구분하고 `message`는 화면에 그대로 보여 준다.
@@ -95,6 +96,7 @@ class AIResultView:
     normal_threshold: Any
     inference_seconds: float | None
     model_load_seconds: float | None
+    input_scaling: str  # classifier.FIXED / MINMAX ("" 이면 기록 없음: 이 값이 생기기 전의 기록)
 
 
 def describe_ai_run(run: RunRecord) -> AIResultView:
@@ -111,6 +113,7 @@ def describe_ai_run(run: RunRecord) -> AIResultView:
         normal_threshold=p.get(AI_PARAM_NORMAL),
         inference_seconds=f.get("inference_seconds"),
         model_load_seconds=f.get("model_load_seconds"),
+        input_scaling=str(f.get("input_scaling") or ""),
     )
 
 
@@ -224,6 +227,7 @@ def run_ai_inference(
             AI_FEATURE_MODEL: classifier.MODEL_NAME,
             "weights": classifier.WEIGHTS,
             "target": classifier.TARGET_LABEL,
+            "input_scaling": _scaling(dicom),
             "inference_seconds": round(finished - loaded, 3),
             "model_load_seconds": round(loaded - started, 3),  # 캐시된 모델이면 거의 0
         }
@@ -243,6 +247,11 @@ def run_ai_inference(
         except Exception as exc:
             raise AIInferenceError(FAILED, "추론 기록을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.") from exc
     return AIOutcome(run, reused=False)
+
+
+def _scaling(dicom: DicomImage) -> str:
+    meta = getattr(dicom, "meta", None)
+    return classifier.scaling_mode(dicom.pixels, getattr(meta, "bits_stored", None))
 
 
 def _find_ai_run(repo: Repo, image_id: str, run_key: str) -> RunRecord | None:

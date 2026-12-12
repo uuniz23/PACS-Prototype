@@ -563,6 +563,8 @@ def _show_ai_result(run) -> None:
     st.markdown(f"판정: **:{color}[{view.judgment_label}]**")
     st.caption(f"모델: {view.model} · 가중치 {view.weights}")
     st.caption(f"임계값: 의심 ≥ {view.suspect_threshold} / 정상 < {view.normal_threshold}")
+    if view.input_scaling == classifier.MINMAX:
+        st.caption("⚠️ 이 영상은 밝기 범위를 영상별로 맞춰 계산했습니다. 다른 영상과 점수를 비교할 때 주의해 주세요.")
     when = run.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S")
     took = "" if view.inference_seconds is None else f" · 추론 {view.inference_seconds:.2f}초"
     if view.model_load_seconds and view.model_load_seconds >= 0.5:  # 서버에서 처음 불러올 때만 보인다
