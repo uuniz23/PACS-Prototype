@@ -42,9 +42,11 @@ LOGO_URI = (
     ).decode("ascii")
 )
 
+SHIELD_URI = _svg_uri('<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6Z"/>')  # 역할 배지 아이콘
+
 SIDEBAR_LOGO_HTML = f"""
 <div class="pacs-side-logo">
-  <div class="pacs-side-mark"><img src="{LOGO_URI}" alt="" width="18" height="18"></div>
+  <div class="pacs-side-mark"><img src="{LOGO_URI}" alt="" width="22" height="22"></div>
   <div class="pacs-side-name">PACS<span> Prototype</span></div>
 </div>
 <div class="pacs-side-section">메뉴</div>
@@ -70,12 +72,15 @@ APP_CSS = f"""
 
 /* ---- 사이드바 */
 [data-testid="stSidebarUserContent"] {{ padding-top: 8px; }}
-.pacs-side-logo {{ display: flex; align-items: center; gap: 10px; padding: 0 4px; }}
+.pacs-side-logo {{ display: flex; align-items: center; gap: 12px; padding: 0 4px; }}
 .pacs-side-mark {{
-  width: 32px; height: 32px; border-radius: 8px; background: {ACCENT};
+  flex: none; width: 40px; height: 40px; border-radius: 10px; background: {ACCENT};
   display: flex; align-items: center; justify-content: center;
 }}
-.pacs-side-name {{ font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 18px; letter-spacing: .02em; color: #FFFFFF; }}
+.pacs-side-name {{
+  font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 23px; letter-spacing: .01em;
+  color: #FFFFFF; white-space: nowrap;
+}}
 .pacs-side-name span {{ color: #7F93AD; font-weight: 500; }}
 .pacs-side-section {{ margin: 28px 0 0 0; padding: 0 12px; font-size: 11px; font-weight: 600; letter-spacing: .08em; color: #8396AF; }}
 
@@ -107,12 +112,22 @@ APP_CSS = f"""
 [data-testid="stSidebar"] [data-testid="stElementContainer"]:has(.pacs-side-user) {{
   margin-top: auto; border-top: 1px solid #1E3149; padding-top: 16px;
 }}
-.pacs-side-user {{ display: flex; align-items: center; gap: 10px; min-width: 0; }}
+.pacs-side-user {{ display: flex; align-items: center; gap: 10px; min-width: 0; padding-bottom: 8px; }}
 .pacs-side-avatar {{
   flex: none; width: 36px; height: 36px; border-radius: 50%; background: #1A3352; color: #CFE0F7;
   display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 14px;
 }}
-.pacs-side-email {{ font-size: 13px; color: #FFFFFF; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+.pacs-side-who {{ min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px; }}
+.pacs-side-email {{ min-width: 0; font-size: 13px; color: #FFFFFF; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+/* 역할 배지: 이메일 옆, 방패 아이콘 + 역할 이름 */
+.pacs-role-badge {{
+  flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px 3px 6px; border-radius: 999px;
+  background: {ACCENT}; color: #FFFFFF; font-size: 12px; font-weight: 600; line-height: 1.3;
+}}
+.pacs-role-badge::before {{
+  content: ""; flex: none; width: 12px; height: 12px; background-color: currentColor;
+  -webkit-mask: url("{SHIELD_URI}") center / contain no-repeat; mask: url("{SHIELD_URI}") center / contain no-repeat;
+}}
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {{ color: #8396AF; }}
 [data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {{
   background: transparent; border: 1px solid #2A4161; color: #CFDBEA; min-height: 40px;
