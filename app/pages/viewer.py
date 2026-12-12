@@ -1,7 +1,8 @@
 """상세·뷰어 화면: 영상 보기(windowing, 확대·축소) → 박스 편집 → ROI 분석 → 처리 실행 → 이력 다시 보기.
 
 - 케이스는 `st.session_state["selected_case_id"]`(케이스 목록에서 고른 것)를 쓴다.
-- 박스는 데이터의 정답 표시이며 AI 결과가 아니다. AI 추론 결과는 오른쪽의 별도 영역에 나온다(내용은 AI 추론 작업에서 채운다).
+- 박스는 데이터의 정답 표시이며 AI 결과가 아니다. AI 추론 결과(모델의 추정)는 오른쪽의 별도 영역에 나온다.
+- AI 모델은 st.cache_resource로 서버에서 한 번만 불러온다. 불러오기에 실패하면 캐시되지 않아 설치 후 다시 시도할 수 있다.
 - 측정(거리·넓이): 박스와 같은 좌표 입력 방식. 저장값(좌표·값·단위)을 그대로 보여 주고 다시 계산하지 않는다.
   영상 위에는 분홍색(거리는 선, 넓이는 점선 사각형)으로 겹쳐 그린다. 정답 박스(노란 실선)와 섞이지 않는다.
 - 박스 그리기 방식: 좌표 입력칸. (streamlit-drawable-canvas는 설치는 되지만 최신 Streamlit의 배경 영상 API와
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+from app.ai import classifier
 from app.components.session import get_actor
 from app.components.storage_setup import get_storage_or_stop
 from app.core.annotations import Box
@@ -41,6 +43,16 @@ from app.core.viewer import (
     zoom_image,
 )
 from app.core.windowing import WindowingError, apply_window, default_window
+from app.services.ai_inference import DISCLAIMER as AI_DISCLAIMER
+from app.services.ai_inference import (
+    NO_PACKAGE,
+    NO_WEIGHTS,
+    AIInferenceError,
+    describe_ai_run,
+    get_ai_run,
+    latest_ai_run,
+    run_ai_inference,
+)
 from app.services.annotations import (
     AnnotationEditError,
     add_box,
@@ -58,7 +70,7 @@ from app.services.measurements import (
     delete_image_measurement,
     list_image_measurements,
 )
-from app.services.permissions import ANNOTATION_EDIT, RUN_EXECUTE, PermissionDenied, can
+from app.services.permissions import AI_INFER, ANNOTATION_EDIT, RUN_EXECUTE, PermissionDenied, can
 from app.services.processing import (
     ALGORITHM_LABELS,
     CLAHE,
@@ -71,7 +83,7 @@ from app.services.processing import (
     run_actor_emails,
     run_processing,
 )
-from app.services.repo import RUN_KIND_IMAGE
+from app.services.repo import RUN_KIND_AI, RUN_KIND_IMAGE
 
 SELECTED_CASE_KEY = "selected_case_id"
 _CACHE_SECONDS = 600
@@ -95,6 +107,16 @@ def _cached_original(image_id: str, sha256: str, _repo, _storage, _actor) -> tup
 @st.cache_data(show_spinner=False, ttl=_CACHE_SECONDS, max_entries=64)
 def _cached_window(image_id: str, sha256: str, level: float, width: float, _dicom: DicomImage):
     return apply_window(_dicom.pixels, level, width, invert=_dicom.meta.is_monochrome1)
+
+
+@st.cache_resource(show_spinner=False)
+def _cached_model(weights: str):
+    """AI 모델을 서버에서 한 번만 불러온다(모든 사용자가 같이 쓴다). 실패(예외)는 캐시되지 않는다."""
+    return classifier.load_model(weights)
+
+
+def _load_model():
+    return _cached_model(classifier.WEIGHTS)
 
 
 # ---------------------------------------------------------------- 화면
@@ -172,8 +194,7 @@ def render_viewer_page() -> None:
 
     left, right = st.columns([3, 1])
     with right:
-        st.markdown("#### AI 추론 결과")
-        st.caption("AI 추론 결과(점수·판정)가 이곳에 표시됩니다. (준비 중)")
+        _render_ai(repo, storage, actor, case, image)
         st.markdown("#### 박스 (정답 표시)")
         st.caption("데이터에 붙은 정답 박스입니다. AI가 찾은 결과가 아닙니다.")
         if annotations:
@@ -483,6 +504,78 @@ def _compare(original, result, zoom, boxes, run) -> None:
     st.json({"params": run.params, "roi": run.roi, "features": run.features, "version": run.version})
 
 
+# ---------------------------------------------------------------- AI 추론
+
+_JUDGMENT_COLORS = {"suspect": "red", "normal": "green", "hold": "orange"}
+
+
+def _render_ai(repo, storage, actor, case, image) -> None:
+    st.markdown("#### AI 추론 결과")
+    st.caption(f"⚠️ {AI_DISCLAIMER}")
+    st.caption("AI 결과는 모델이 추정한 값입니다. 영상의 노란 박스(데이터에 붙은 정답)와는 서로 다른 것입니다.")
+    shown_key = f"ai-shown-{image.image_id}"
+
+    if can(actor, AI_INFER, case):
+        with st.expander("임계값 설정"):
+            suspect = st.number_input(
+                "의심 기준 (이 점수 이상이면 의심)", 0.0, 1.0, 0.5, step=0.05, key=f"ai-suspect-{image.image_id}"
+            )
+            normal = st.number_input(
+                "정상 기준 (이 점수 미만이면 정상)", 0.0, 1.0, 0.3, step=0.05, key=f"ai-normal-{image.image_id}"
+            )
+        if st.button("AI 추론", key=f"ai-run-{image.image_id}", type="primary", use_container_width=True):
+            try:
+                with st.spinner("AI 추론 중입니다... 처음 실행은 모델을 불러오느라 시간이 더 걸립니다."):
+                    outcome = run_ai_inference(
+                        repo, storage, actor, image_id=image.image_id,
+                        suspect_threshold=suspect, normal_threshold=normal, load_model=_load_model,
+                    )
+            except AIInferenceError as err:
+                st.error(err.message)
+                if err.reason in (NO_PACKAGE, NO_WEIGHTS):
+                    st.caption("서버에 AI 모델이 준비되지 않았습니다. README의 'AI 모델 설치 (선택)'를 확인해 주세요.")
+            except PermissionDenied as err:
+                st.error(err.message)
+            else:
+                st.session_state[shown_key] = outcome.run.run_id
+                st.success("같은 조건의 기존 결과를 불러왔습니다." if outcome.reused else "추론을 마치고 이력에 저장했습니다.")
+    else:
+        st.caption("AI 추론은 관리자와 담당 검토자만 실행할 수 있습니다. 이전 결과는 볼 수 있습니다.")
+
+    # 이번 접속에서 고른 결과 → 없으면 이 영상의 가장 최근 AI 기록
+    try:
+        run = get_ai_run(repo, actor, st.session_state[shown_key]) if shown_key in st.session_state else None
+        if run is None or run.image_id != image.image_id:
+            run = latest_ai_run(repo, actor, image.image_id)
+    except (AIInferenceError, PermissionDenied) as err:
+        st.error(err.message)
+        return
+    if run is None:
+        st.caption("아직 AI 추론 기록이 없습니다.")
+        return
+    _show_ai_result(run)
+
+
+def _show_ai_result(run) -> None:
+    view = describe_ai_run(run)
+    st.metric("폐렴 의심 점수", "-" if view.score is None else f"{view.score:.3f}")
+    color = _JUDGMENT_COLORS.get(view.judgment, "gray")
+    st.markdown(f"판정: **:{color}[{view.judgment_label}]**")
+    st.caption(f"모델: {view.model} · 가중치 {view.weights}")
+    st.caption(f"임계값: 의심 ≥ {view.suspect_threshold} / 정상 < {view.normal_threshold}")
+    when = run.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S")
+    took = "" if view.inference_seconds is None else f" · 추론 {view.inference_seconds:.2f}초"
+    if view.model_load_seconds and view.model_load_seconds >= 0.5:  # 서버에서 처음 불러올 때만 보인다
+        took += f" · 모델 불러오기 {view.model_load_seconds:.1f}초"
+    st.caption(f"기록 시간: {when}{took}")
+
+
+def _ai_summary(run) -> str:
+    view = describe_ai_run(run)
+    score = "-" if view.score is None else f"{view.score:.3f}"
+    return f"점수 {score} · {view.judgment_label}"
+
+
 # ---------------------------------------------------------------- 이력
 
 
@@ -501,6 +594,7 @@ def _render_history(repo, storage, actor, image, zoom) -> None:
             "종류": KIND_LABELS.get(r.kind, r.kind),
             "알고리즘": ALGORITHM_LABELS.get(r.algorithm, r.algorithm),
             "버전": r.version,
+            "AI 결과": _ai_summary(r) if r.kind == RUN_KIND_AI else "-",
             "실행 시간": r.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S"),
             "실행자": emails.get(r.actor_uid, r.actor_uid),
         }
@@ -513,6 +607,11 @@ def _render_history(repo, storage, actor, image, zoom) -> None:
         key=f"hist-{image.image_id}",
     )
     run = next(r for r in runs if r.run_id == pick)
+    if run.kind == RUN_KIND_AI:
+        st.markdown(f"**{KIND_LABELS[RUN_KIND_AI]}** · {run.algorithm} · 가중치 {run.version}")
+        _show_ai_result(run)
+        st.json({"params": run.params, "features": run.features})
+        return
     st.markdown(f"**{KIND_LABELS.get(run.kind, run.kind)}** · {ALGORITHM_LABELS.get(run.algorithm, run.algorithm)} v{run.version}")
     if run.kind != RUN_KIND_IMAGE:
         st.json({"params": run.params, "features": run.features})
