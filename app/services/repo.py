@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol, runtime_checkable
 
@@ -64,6 +64,12 @@ STATUSES = (
 RUN_KIND_IMAGE = "image_processing"
 RUN_KIND_AI = "ai_classification"
 RUN_KINDS = (RUN_KIND_IMAGE, RUN_KIND_AI)
+
+# notes의 종류. 메모는 고치지 않고 새 판을 추가한다(replaces_note_id가 이전 판을 가리킨다).
+NOTE_KIND_MEMO = "memo"  # 검토 메모
+NOTE_KIND_REPORT = "report"  # 요약 리포트
+NOTE_KIND_RESUBMIT = "resubmit"  # 재제출 보완 메모
+NOTE_KINDS = (NOTE_KIND_MEMO, NOTE_KIND_REPORT, NOTE_KIND_RESUBMIT)
 
 DEFAULT_LIST_LIMIT = 100  # 무료 요금제의 읽기 한도 때문에 목록은 항상 개수를 제한한다.
 
@@ -159,6 +165,9 @@ class NoteRecord:
     body: str
     author_uid: str
     created_at: datetime
+    kind: str = "memo"  # 종류: NOTE_KIND_MEMO / NOTE_KIND_REPORT / NOTE_KIND_RESUBMIT
+    replaces_note_id: str | None = None  # 이 글이 대신하는 이전 판(처음 쓴 글은 None)
+    meta: dict[str, Any] = field(default_factory=dict)  # 리포트에 쓴 기록(run_id 목록 등)
 
 
 @dataclass(frozen=True)
@@ -309,6 +318,20 @@ def require_run_kind(kind: object) -> str:
     if kind not in RUN_KINDS:
         raise InvalidValueError(f"kind는 {RUN_KINDS} 중 하나여야 합니다: {kind!r}")
     return kind  # type: ignore[return-value]
+
+
+def require_note_kind(kind: object) -> str:
+    if kind not in NOTE_KINDS:
+        raise InvalidValueError(f"kind는 {NOTE_KINDS} 중 하나여야 합니다: {kind!r}")
+    return kind  # type: ignore[return-value]
+
+
+def require_note_meta(meta: object) -> dict[str, Any]:
+    if meta is None:
+        return {}
+    if not isinstance(meta, dict):
+        raise InvalidValueError("meta는 dict여야 합니다.")
+    return meta
 
 
 def require_limit(limit: object) -> int:
@@ -483,7 +506,23 @@ class Repo(Protocol):
 
     # ---- notes
 
-    def add_note(self, *, case_id: str, body: str, author_uid: str) -> NoteRecord: ...
+    def add_note(
+        self,
+        *,
+        case_id: str,
+        body: str,
+        author_uid: str,
+        kind: str = NOTE_KIND_MEMO,
+        replaces_note_id: str | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> NoteRecord:
+        """글 한 건을 추가한다. 고치거나 지우는 메서드는 없고, 수정은 `replaces_note_id`로 새 판을 추가한다.
+
+        - `kind`는 NOTE_KINDS 중 하나(기본 메모). 알 수 없는 값은 `InvalidValueError`.
+        - `replaces_note_id`가 주어졌는데 같은 케이스·같은 종류의 글이 아니면 `InvalidValueError`(저장 안 함).
+        - `meta`는 리포트에 쓴 run_id 목록 같은 부가 정보(복사해서 저장한다).
+        """
+        ...
 
     def list_notes(self, case_id: str) -> list[NoteRecord]:
         """created_at 오름차순."""
