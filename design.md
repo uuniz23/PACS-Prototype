@@ -37,11 +37,12 @@ Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 
 | `images` | image_id, case_id, 원본 파일 경로, 형식, 크기, sha256, 등록자, 등록 시간 |
 | `annotations` | annotation_id, image_id, x, y, width, height, label, 작성자, 작성·수정 시간 |
 | `measurements` | measurement_id, image_id, 종류(`distance`/`area`), 원본 픽셀 좌표(두 점 또는 박스), 계산값(폭·높이 포함), 단위(`mm`/`mm2`/`px`/`px2`), 사용한 PixelSpacing, 작성자, 시간 |
-| `runs` | run_id, image_id, 알고리즘, 버전, 파라미터, ROI, 결과 경로, 특징값, 실행자, 실행 시간, run_key |
+| `runs` | run_id, image_id, 종류(kind), 알고리즘, 버전, 파라미터, ROI, 결과 경로, 특징값, 실행자, 실행 시간, run_key |
 | `notes` | note_id, case_id, 내용, 작성자, 시간 |
 | `history` | case_id, 이벤트, 이전 상태, 이후 상태, 실행자, 시간, 사유 |
 | `role_history` | change_id, 대상 uid, email, 이전 역할, 바뀐 역할, 바꾼 사람, 시간 |
 
+- `runs`의 종류는 영상 처리(`image_processing`)와 AI 추론(`ai_classification`)이다. 영상 처리는 결과 경로가 반드시 있어야 하고, AI 추론은 결과 영상이 없으므로 결과 경로를 비워 둔다(`""`). AI 추론은 알고리즘에 모델 이름, 버전에 가중치 이름, 파라미터에 임계값, 특징값에 점수·판정을 기록한다.
 - 한 케이스는 영상 1장 이상을 가질 수 있다. 처음에는 케이스당 영상 1장으로 시작한다.
 - **박스 좌표(`annotations`)는 원본 영상의 픽셀 좌표로 저장한다.** 화면의 확대·축소와 무관하게 같은 위치를 가리켜야 한다. (완료 확인: 저장 후 다시 불러와도, 확대·축소 후에도 위치 일치)
 - **측정(`measurements`)도 원본 픽셀 좌표로 저장하고, 계산값은 측정 당시의 값을 그대로 둔다.** 계산에는 그 영상의 PixelSpacing을 서버가 읽어 쓰며, 화면은 저장된 좌표로 다시 계산하지 않고 저장값을 보여 준다. PixelSpacing이 없으면 픽셀 단위(`px`, `px2`)로 저장한다.

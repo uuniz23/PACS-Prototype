@@ -251,6 +251,8 @@ def load_run_result(repo: Repo, storage: FileStorage, actor: Any, run_id: str) -
         raise ProcessingError("실행 기록을 찾을 수 없습니다.")
     _image, case = _image_and_case(repo, run.image_id)
     require(actor, CASE_VIEW, case)
+    if run.kind != RUN_KIND_IMAGE or not run.result_path:
+        raise ProcessingError("이 기록에는 결과 영상이 없습니다. (AI 추론 기록은 점수와 판정만 남깁니다)")
     try:
         data = storage.read(run.result_path).data
     except StorageError as exc:

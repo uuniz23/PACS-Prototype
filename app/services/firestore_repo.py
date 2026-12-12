@@ -72,6 +72,7 @@ from app.services.repo import (
     require_note_kind,
     require_note_meta,
     require_rel_path,
+    require_run_result_path,
     require_role,
     require_run_kind,
     require_sha256,
@@ -669,7 +670,7 @@ class FirestoreRepo:
         version: str,
         params: dict[str, Any],
         roi: dict[str, Any] | None,
-        result_path: str,
+        result_path: str | None,
         features: dict[str, Any],
         run_key: str,
         actor_uid: str,
@@ -682,7 +683,7 @@ class FirestoreRepo:
             raise InvalidValueError("params는 dict여야 합니다.")
         if roi is not None and not isinstance(roi, dict):
             raise InvalidValueError("roi는 dict 또는 None이어야 합니다.")
-        require_rel_path(result_path, "result_path")
+        result_path = require_run_result_path(result_path, kind)
         if not isinstance(features, dict):
             raise InvalidValueError("features는 dict여야 합니다.")
         require_query_text(run_key, "run_key")

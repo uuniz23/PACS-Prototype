@@ -116,7 +116,7 @@ max_total_gb = 1            # 저장 루트 전체 용량 상한(GB). 중간 크
 | 모델 | TorchXRayVision DenseNet121, 가중치 `densenet121-res224-rsna` (RSNA Pneumonia Challenge) |
 | 출처·라이선스 | https://github.com/mlmed/torchxrayvision · Apache-2.0 |
 | 사용하는 출력 | `Pneumonia` 점수(0~1) → 의심(≥0.5) / 보류 / 정상(<0.3) |
-| 코드 | 모델 호출 `app/ai/classifier.py`, 판정·지표 `app/core/classification.py`, 평가 `scripts/evaluate_ai.py` |
+| 코드 | 모델 호출 `app/ai/classifier.py`, 판정·지표 `app/core/classification.py`, 평가 `scripts/evaluate_ai.py`, 화면 추론·기록 `app/services/ai_inference.py` |
 
 AI 패키지가 없어도 앱의 다른 기능과 테스트는 그대로 동작합니다(실제 모델 테스트만 건너뜀).
 
@@ -129,6 +129,8 @@ python -c "from app.ai.classifier import load_model; m = load_model(); print([p 
 
 - 가중치는 처음 실행할 때 `~/.torchxrayvision/`에 내려받습니다(저장소 밖이라 커밋되지 않음).
 - 서버(JCloud)가 외부에서 가중치를 받지 못하면, 로컬의 `~/.torchxrayvision/models_data/` 파일을 서버의 같은 위치로 옮깁니다.
+- 화면: 상세·뷰어의 "AI 추론" 버튼(관리자, 담당 검토자). 결과는 처리 이력(runs)에 종류 "AI 추론"으로 남고, 모델은 서버에서 한 번만 불러옵니다.
+- 시간·메모리 측정: `python scripts/measure_ai.py <DICOM 파일> --repeat 5 --users 3` (모델 불러오기, 추론 1회, 동시 사용, 최대 메모리).
 - 성능 평가: 로컬 `data/`에 RSNA 영상과 라벨을 둔 뒤 `python scripts/evaluate_ai.py --n 50` → 결과는 `reports/ai_eval/`.
 
 ## 역할 지정
