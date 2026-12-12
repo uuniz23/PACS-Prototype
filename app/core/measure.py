@@ -148,3 +148,10 @@ def format_area(value: float, unit: str, width: float | None = None, height: flo
     if width is not None and height is not None:
         return f"{width:.0f} × {height:.0f} px ({value:,.0f} px²)"
     return f"{value:,.0f} {UNIT_LABELS.get(unit, unit)}"
+
+
+def format_measurement(kind: str, value: float, unit: str, width: float | None = None, height: float | None = None) -> str:
+    """측정 한 건의 표시 문구. 거리는 '45.2 mm', 넓이는 '32.1 × 28.4 mm (9.1 cm²)'."""
+    if kind == KIND_AREA:
+        return format_area(value, unit, width, height)
+    return format_distance(value, unit)
