@@ -3,8 +3,8 @@
 실행 순서 (하나라도 실패하면 반쯤 저장된 것이 남지 않는다)
     1. 권한 검사 `run.execute` (관리자, 내 담당 검토자)
     2. 원본을 읽고 sha256 확인 (다르면 처리하지 않는다), windowing으로 uint8 영상 만들기
-    3. 파라미터 검사 → run_key 계산 → 같은 조건의 기록(`find_run`)이 있으면 그것을 돌려준다
-    4. 알고리즘 실행 → 결과 PNG를 `<case_id>/<image_id>/results/<run_key>.png`로 저장 (원본은 건드리지 않는다)
+    3. run_key 계산 → 같은 조건의 기록(`find_run`)이 있으면 알고리즘을 돌리지 않고 그것을 돌려준다
+    4. 알고리즘 실행(파라미터 검사 포함) → 결과 PNG를 `<case_id>/<image_id>/results/<run_key>.png`로 저장 (원본은 건드리지 않는다)
     5. `add_run`으로 기록 → 실패하면 4에서 만든 결과 파일을 지운다
 
 기록: 알고리즘, 버전(ALGORITHM_VERSION), 파라미터(+ 사용한 windowing), ROI, 결과 경로, 특징값, 실행자, 종류(image_processing).
@@ -149,17 +149,11 @@ def run_processing(
     except WindowingError as exc:
         raise ProcessingError(f"windowing 값이 올바르지 않습니다. {exc}") from exc
 
-    # 파라미터 검사는 알고리즘 함수가 한다(작은 영상으로 먼저 돌리지 않고 같은 함수를 쓴다).
-    try:
-        result, extra = _run_algorithm(algorithm, gray, params)
-    except AlgorithmError as exc:
-        raise ProcessingError(f"파라미터를 확인해 주세요. {exc}") from exc
-
     roi_dict = None
     if roi is not None:
         try:
             roi_dict = roi_to_dict(*roi)
-            roi_stats(gray, *roi)  # 범위 검사만 한다
+            roi_stats(gray, *roi)  # 범위 검사만 한다 (결과 영상은 gray와 크기가 같다)
         except (RoiError, TypeError) as exc:
             raise ProcessingError(f"ROI를 확인해 주세요. {exc}") from exc
 
@@ -169,9 +163,17 @@ def run_processing(
     except RunKeyError as exc:
         raise ProcessingError(f"처리 조건을 기록할 수 없습니다. {exc}") from exc
 
+    # 같은 조건의 기록이 있으면 알고리즘을 다시 돌리지 않는다.
+    # (기록은 실행이 성공했을 때만 생기므로, 잘못된 파라미터가 기존 기록과 맞을 일은 없다)
     existing = repo.find_run(image.image_id, run_key)
     if existing is not None and storage.exists(existing.result_path):
         return RunOutcome(existing, reused=True)
+
+    # 파라미터 검사는 알고리즘 함수가 한다(작은 영상으로 먼저 돌리지 않고 같은 함수를 쓴다).
+    try:
+        result, extra = _run_algorithm(algorithm, gray, params)
+    except AlgorithmError as exc:
+        raise ProcessingError(f"파라미터를 확인해 주세요. {exc}") from exc
 
     features = dict(extra)
     if roi_dict is not None:
@@ -185,7 +187,11 @@ def run_processing(
     except FileAlreadyExistsError:
         # 기록 없이 파일만 남아 있는 경우(예전 실패 등). 같은 내용일 때만 다시 쓴다. 덮어쓰지 않는다.
         created_file = False
-        if sha256_of(storage.read(rel_path).data) != sha256_of(png):
+        try:
+            same = sha256_of(storage.read(rel_path).data) == sha256_of(png)
+        except StorageError as exc:
+            raise ProcessingError(exc.message) from exc
+        if not same:
             raise ProcessingError("같은 이름의 결과 파일이 이미 있어 덮어쓰지 않았습니다. 관리자에게 문의해 주세요.") from None
     except StorageError as exc:
         raise ProcessingError(exc.message) from exc
@@ -220,6 +226,22 @@ def list_image_runs(repo: Repo, actor: Any, image_id: str) -> list[RunRecord]:
         return repo.list_runs(image.image_id)
     except RepoError as exc:
         raise ProcessingError("이력을 불러오지 못했습니다.") from exc
+
+
+def run_actor_emails(repo: Repo, runs: list[RunRecord]) -> dict[str, str]:
+    """이력 표에 보여 줄 실행자 이메일 {uid: email}. 사용자 문서가 없으면 빠진다(화면은 uid를 보여 준다).
+
+    `list_image_runs`로 권한을 검사해 받은 기록만 넘긴다. 같은 사람은 한 번만 읽는다.
+    """
+    emails: dict[str, str] = {}
+    for uid in sorted({r.actor_uid for r in runs}):
+        try:
+            user = repo.get_user(uid)
+        except RepoError:
+            continue
+        if user is not None:
+            emails[uid] = user.email
+    return emails
 
 
 def load_run_result(repo: Repo, storage: FileStorage, actor: Any, run_id: str) -> tuple[RunRecord, np.ndarray]:

@@ -40,6 +40,7 @@ from app.services.processing import (
     ProcessingError,
     list_image_runs,
     load_run_result,
+    run_actor_emails,
     run_processing,
 )
 from app.services.repo import RUN_KIND_IMAGE
@@ -273,6 +274,8 @@ def _render_processing(repo, storage, actor, case, image, dicom, gray, level, wi
     if roi:
         use_roi = st.checkbox("ROI 탭의 영역을 기록하고 결과 영상의 ROI 통계를 특징값에 넣기", value=True, key=f"useroi-{image.image_id}")
 
+    # 마지막 실행 결과는 session_state에 실행 ID로 남겨, 다른 위젯을 움직여도 비교 화면이 사라지지 않게 한다.
+    last_key = f"lastrun-{image.image_id}"
     if st.button("처리 실행", type="primary", key=f"run-{image.image_id}"):
         try:
             with st.spinner("처리 중입니다..."):
@@ -280,12 +283,30 @@ def _render_processing(repo, storage, actor, case, image, dicom, gray, level, wi
                     repo, storage, actor, image_id=image.image_id, algorithm=algorithm, params=params,
                     level=level, width=width, roi=(roi["x"], roi["y"], roi["width"], roi["height"]) if use_roi and roi else None,
                 )
-                _, result = load_run_result(repo, storage, actor, outcome.run.run_id)
         except (ProcessingError, PermissionDenied) as err:
             st.error(err.message)
             return
+        st.session_state[last_key] = outcome.run.run_id
         st.success("같은 조건의 기존 결과를 불러왔습니다." if outcome.reused else "처리를 마치고 이력에 저장했습니다.")
-        _compare(gray, result, zoom, boxes, outcome.run)
+
+    last_id = st.session_state.get(last_key)
+    if not last_id:
+        return
+    try:
+        run, result = load_run_result(repo, storage, actor, last_id)
+    except (ProcessingError, PermissionDenied) as err:
+        st.session_state.pop(last_key, None)
+        st.error(err.message)
+        return
+    window = run.params.get("window") or {}
+    if "level" in window and "width" in window:
+        st.caption(
+            f"최근 실행 결과입니다. 결과는 실행할 때의 windowing(중심 {window['level']:g}, 폭 {window['width']:g})으로, "
+            "원본은 지금 슬라이더 값으로 보입니다."
+        )
+    else:
+        st.caption("최근 실행 결과입니다.")
+    _compare(gray, result, zoom, boxes, run)
 
 
 def _compare(original, result, zoom, boxes, run) -> None:
@@ -311,13 +332,14 @@ def _render_history(repo, storage, actor, image, zoom) -> None:
     if not runs:
         st.caption("아직 실행 이력이 없습니다.")
         return
+    emails = run_actor_emails(repo, runs)
     rows = [
         {
             "종류": KIND_LABELS.get(r.kind, r.kind),
             "알고리즘": ALGORITHM_LABELS.get(r.algorithm, r.algorithm),
             "버전": r.version,
             "실행 시간": r.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S"),
-            "실행자": r.actor_uid,
+            "실행자": emails.get(r.actor_uid, r.actor_uid),
         }
         for r in runs
     ]

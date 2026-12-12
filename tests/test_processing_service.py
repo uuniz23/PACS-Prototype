@@ -167,3 +167,46 @@ def test_다른_영상의_결과가_섞이지_않는다(repo, storage, case):
     ra, rb = run(repo, storage, a).run, run(repo, storage, b).run
     assert ra.run_key != rb.run_key and ra.result_path != rb.result_path
     assert [r.run_id for r in repo.list_runs(a.image_id)] == [ra.run_id]
+
+
+# ---------------------------------------------------------------- PR #33 리뷰 반영
+
+
+def test_같은_조건_재실행은_알고리즘을_다시_돌리지_않는다(repo, storage, image, monkeypatch):
+    from app.services import processing
+
+    first = run(repo, storage, image)
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("재사용할 때는 알고리즘을 실행하면 안 된다")
+
+    monkeypatch.setattr(processing, "_run_algorithm", must_not_run)
+    again = run(repo, storage, image)
+    assert again.reused and again.run.run_id == first.run.run_id
+
+
+def test_기존_결과_파일을_읽지_못하면_ProcessingError(repo, storage, image, monkeypatch):
+    from app.services.storage import StorageIOError
+
+    run(repo, storage, image)
+    monkeypatch.setattr(repo, "find_run", lambda image_id, run_key: None)  # 기록 없이 파일만 남은 상황
+    real_read = storage.read
+
+    def read(rel_path, **kw):
+        if "/results/" in rel_path:
+            raise StorageIOError("결과 파일을 읽지 못했습니다.")
+        return real_read(rel_path, **kw)
+
+    monkeypatch.setattr(storage, "read", read)
+    with pytest.raises(ProcessingError, match="읽지 못했습니다"):
+        run(repo, storage, image)
+
+
+def test_이력_실행자는_이메일로_보여_준다(repo, storage, image):
+    from app.services.processing import run_actor_emails
+
+    repo.put_user("r1", "reviewer@example.com", "reviewer")
+    run(repo, storage, image)
+    run(repo, storage, image, actor=ADMIN, algorithm=OTSU)  # a1은 사용자 문서가 없다
+    runs = list_image_runs(repo, REVIEWER, image.image_id)
+    assert run_actor_emails(repo, runs) == {"r1": "reviewer@example.com"}
