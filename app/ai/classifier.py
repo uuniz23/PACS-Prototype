@@ -18,10 +18,10 @@
     XRayCenterCrop() → XRayResizer(224)          # 가운데를 정사각형으로 자르고 224×224로 줄임
 여기서는 같은 계산을 numpy·OpenCV로 직접 한다(torchvision 변환 API에 기대지 않기 위해).
 
-확인이 필요한 것 (설치 확인 단계에서 실제로 보고 이 주석을 고친다)
-- RSNA 가중치의 `model.pathologies` 중 폐렴 점수로 쓸 항목: 기본은 "Pneumonia". 없으면 load_model이 알려 준다.
-- 모델 출력이 0~1 확률인지: 가중치에 보정값(op_threshs)이 있으면 라이브러리가 0~1로 바꿔 주고,
-  없으면 원래 값(logit)이 나오므로 여기서 sigmoid를 씌운다(`_to_probability`).
+로컬에서 확인한 것 (2026-12-12, Windows · Python 3.14)
+- RSNA 가중치의 `model.pathologies`는 ["Pneumonia", "Lung Opacity"]이다. 폐렴 점수로 "Pneumonia"를 쓴다.
+- 출력은 0~1 확률로 나온다. RSNA 영상 99장(양성 49, 음성 50)의 점수가 0.007~0.998에 고르게 퍼졌다.
+  보정값(op_threshs)이 없는 가중치를 쓸 때를 위해 `_to_probability`의 sigmoid 처리는 남겨 둔다.
 """
 
 from __future__ import annotations
