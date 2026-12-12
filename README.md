@@ -13,9 +13,10 @@ PACS-Prototype/
 ├── app/
 │   ├── components/           사이드바, 로그인 세션, 준비 중 표시
 │   ├── pages/                화면 (구현 전 화면은 '준비 중'으로 표시)
+│   ├── ai/                   AI 모델 호출 (torch는 이 폴더에서만 사용)
 │   ├── services/             로그인(auth), 저장소(Repo), 권한(permissions), 케이스·영상 업로드, 파일 저장(storage) 등
-│   └── core/                 순수 계산 함수 (DICOM, windowing, 케이스 목록 거르기 등)
-├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정)
+│   └── core/                 순수 계산 함수 (DICOM, windowing, 케이스 목록 거르기, AI 판정·지표 등)
+├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정, 박스 확인, AI 평가)
 ├── tests/                    pytest 테스트
 ├── .streamlit/
 │   ├── config.toml           테마·서버 설정
@@ -24,6 +25,7 @@ PACS-Prototype/
 │   ├── workflows/ci.yml      PR마다 pytest 자동 실행
 │   └── pull_request_template.md
 ├── requirements.txt          앱 패키지
+├── requirements-ai.txt       AI 모델 패키지 (선택 설치, torch)
 └── requirements-dev.txt      테스트 패키지 (pytest)
 ```
 
@@ -101,6 +103,30 @@ max_total_gb = 1            # 저장 루트 전체 용량 상한(GB). 중간 크
   (저장소 폴더 안에 두면 `git pull`·재배포 때 실수로 지워지거나 섞일 수 있습니다.)
 - 파일은 `<case_id>/<image_id>/original.dcm`에 저장되고 덮어쓰지 않습니다. 처리 결과는 같은 폴더의 `results/` 아래에 둡니다.
 - `max_file_mb`를 바꾸면 `.streamlit/config.toml`의 `maxUploadSize`(브라우저 업로드 한도, MB)도 같은 값으로 맞춥니다.
+
+## AI 모델 설치 (선택)
+
+폐렴 의심 분류에 공개 사전학습 모델을 씁니다. 직접 학습하지 않습니다.
+
+| 항목 | 내용 |
+|---|---|
+| 모델 | TorchXRayVision DenseNet121, 가중치 `densenet121-res224-rsna` (RSNA Pneumonia Challenge) |
+| 출처·라이선스 | https://github.com/mlmed/torchxrayvision · Apache-2.0 |
+| 사용하는 출력 | `Pneumonia` 점수(0~1) → 의심(≥0.5) / 보류 / 정상(<0.3) |
+| 코드 | 모델 호출 `app/ai/classifier.py`, 판정·지표 `app/core/classification.py`, 평가 `scripts/evaluate_ai.py` |
+
+AI 패키지가 없어도 앱의 다른 기능과 테스트는 그대로 동작합니다(실제 모델 테스트만 건너뜀).
+
+```bash
+# 가상환경을 켠 상태에서. torch는 반드시 CPU 전용으로 먼저 설치합니다.
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements-ai.txt
+python -c "from app.ai.classifier import load_model; m = load_model(); print([p for p in m.pathologies if p])"
+```
+
+- 가중치는 처음 실행할 때 `~/.torchxrayvision/`에 내려받습니다(저장소 밖이라 커밋되지 않음).
+- 서버(JCloud)가 외부에서 가중치를 받지 못하면, 로컬의 `~/.torchxrayvision/models_data/` 파일을 서버의 같은 위치로 옮깁니다.
+- 성능 평가: 로컬 `data/`에 RSNA 영상과 라벨을 둔 뒤 `python scripts/evaluate_ai.py --n 50` → 결과는 `reports/ai_eval/`.
 
 ## 역할 지정
 
