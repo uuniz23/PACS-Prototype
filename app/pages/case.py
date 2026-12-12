@@ -30,7 +30,7 @@ from app.services.permissions import ADMIN, PermissionDenied, list_scope, role_o
 from app.services.repo import DEFAULT_LIST_LIMIT, STATUSES
 
 # 사이드바 메뉴 이름(streamlit_app.py의 ROUTES와 같아야 한다. tests/test_case_pages.py가 확인한다)
-VIEWER_PAGE = "🖼️ 상세·뷰어"
+VIEWER_PAGE = "상세·뷰어"
 SELECTED_CASE_KEY = "selected_case_id"
 _TABLE_KEY = "case_table"
 _TABLE_IDS_KEY = "case_table_ids"
@@ -50,7 +50,7 @@ def _on_table_select() -> None:
 
 
 def render_case_page() -> None:
-    st.title("📁 케이스 목록")
+    st.title("케이스 목록", anchor=False)
     st.caption("케이스를 검색하고 상태별로 확인합니다. 행을 고르면 상세·뷰어로 이동합니다.")
 
     actor = get_actor()
@@ -65,8 +65,9 @@ def render_case_page() -> None:
     repo = get_repo_or_stop()
 
     # ---- 검색 조건 (담당자 필터는 읽은 케이스를 보고 후보를 만들므로 읽은 뒤에 그린다)
-    case_id = st.text_input("케이스 ID", placeholder="ID를 입력하면 그 케이스만 찾습니다")
-    col1, col2, col3, col4 = st.columns(4)
+    filters = st.container(border=True, key="card-case-filters")  # 흰 카드 (app/components/theme.py)
+    case_id = filters.text_input("케이스 ID", placeholder="ID를 입력하면 그 케이스만 찾습니다")
+    col1, col2, col3, col4 = filters.columns(4)
     exam_type = col1.selectbox("검사 구분", [None, *EXAM_TYPES], format_func=lambda v: "전체" if v is None else exam_label(v))
     status = col2.selectbox("상태", [None, *STATUSES], format_func=lambda v: "전체" if v is None else STATUS_LABELS[v])
 
@@ -115,7 +116,8 @@ def render_case_page() -> None:
 
     # ---- 표
     st.session_state[_TABLE_IDS_KEY] = [c.case_id for c in cases]
-    st.dataframe(
+    table = st.container(border=True, key="card-case-table")
+    table.dataframe(
         [
             {
                 "케이스 ID": c.case_id,
@@ -133,4 +135,4 @@ def render_case_page() -> None:
         hide_index=True,
         use_container_width=True,
     )
-    st.caption(f"{len(cases)}건 · 등록일은 한국 시간 기준입니다({KST}).")
+    table.caption(f"{len(cases)}건 · 등록일은 한국 시간 기준입니다({KST}).")

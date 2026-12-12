@@ -126,7 +126,7 @@ def _load_model():
 
 
 def render_viewer_page() -> None:
-    st.title("🖼️ 상세·뷰어")
+    st.title("상세·뷰어", anchor=False)
     st.caption("영상을 보고, 박스를 고치고, 처리를 실행해 결과를 원본과 비교합니다.")
 
     actor = get_actor()

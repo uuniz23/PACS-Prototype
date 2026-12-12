@@ -1,9 +1,28 @@
 [theme]
-primaryColor = "#0D6EFD"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F8F9FA"
-textColor = "#212529"
-font = "sans serif"
+# 색은 로그인 화면 왼쪽(짙은 남색)과 맞춘다. 화면별 세부 모양은 app/components/theme.py.
+base = "light"
+primaryColor = "#1D5FD1"
+backgroundColor = "#F4F6F9"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#0F172A"
+borderColor = "#D5DBE5"
+showWidgetBorder = true
+baseRadius = "8px"
+dataframeHeaderBackgroundColor = "#F8FAFC"
+# 글꼴을 받지 못하면(오프라인 등) 뒤의 기본 글꼴로 보인다.
+font = "IBM Plex Sans KR:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap, sans-serif"
+codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap, monospace"
+
+[theme.sidebar]
+backgroundColor = "#0C1B2E"
+secondaryBackgroundColor = "#13263D"
+textColor = "#E6EDF7"
+primaryColor = "#5B8DEF"
+borderColor = "#2A4161"
+
+[client]
+# 오른쪽 위 Deploy·개발자 메뉴를 숨긴다(남은 표시는 app/components/theme.py CSS로 숨김).
+toolbarMode = "minimal"
 
 [server]
 headless = true

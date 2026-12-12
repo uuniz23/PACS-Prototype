@@ -40,7 +40,7 @@ def _when(value) -> str:
 
 
 def render_review_page() -> None:
-    st.title("✅ 검토")
+    st.title("검토", anchor=False)
     st.caption("검토 상태를 바꾸고 메모·리포트를 남깁니다.")
 
     actor = get_actor()

@@ -44,7 +44,7 @@ def login():
 
 
 def open_user_page(at):
-    at.sidebar.radio[0].set_value("👤 사용자").run()
+    at.sidebar.radio[0].set_value("사용자").run()
     assert not at.exception
     return at
 

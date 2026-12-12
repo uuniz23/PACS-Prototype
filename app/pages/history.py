@@ -4,4 +4,4 @@ from app.components.placeholder import render_placeholder
 
 
 def render_history_page() -> None:
-    render_placeholder("🕘 이력", "케이스의 상태 변경과 처리 기록을 시간순으로 봅니다.", "T13")
+    render_placeholder("이력", "케이스의 상태 변경과 처리 기록을 시간순으로 봅니다.", "T13")

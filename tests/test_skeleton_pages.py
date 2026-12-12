@@ -79,3 +79,25 @@ def test_개발용_로그인_버튼이_없고_예전_설정을_켜도_나타나�
     assert is_login_page(at)
     assert fake_buttons(at) == []
     assert not any("가짜 로그인" in w.value for w in at.warning)
+
+
+# ---------------------------------------------------------------- 화면 모양 (메뉴 이름·아이콘)
+
+
+def test_메뉴_이름에_이모지가_없고_아이콘_수가_메뉴_수와_같다():
+    import streamlit_app
+    from app.components.theme import MENU_ICONS
+
+    assert all(name.replace("·", "").replace(" ", "").isalnum() for name in streamlit_app.ROUTES)
+    assert len(MENU_ICONS) == len(streamlit_app.ROUTES)  # CSS가 n번째 메뉴에 n번째 아이콘을 붙인다
+
+
+def test_로그인_후_공통_스타일이_들어가고_로고가_보인다():
+    at = new_app()
+    at.text_input[0].input("reviewer@example.com")
+    at.text_input[1].input("pw")
+    at.button[0].click().run()
+    bodies = [h.proto.body for h in at.get("html")]
+    assert any("stAppDeployButton" in b for b in bodies)  # 공통 CSS (Deploy·메뉴 숨김)
+    assert any("pacs-side-logo" in b for b in bodies)  # 사이드바 로고
+    assert not any("pacs-brand" in b for b in bodies)  # 로그인 화면 CSS·소개 영역은 남지 않는다

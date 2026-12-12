@@ -12,7 +12,7 @@ _REPO_ERROR = "저장소에 연결하지 못했습니다. 잠시 후 다시 시�
 
 
 def render_user_page() -> None:
-    st.title("👤 사용자")
+    st.title("사용자", anchor=False)
 
     actor = get_actor()
     if actor is None:

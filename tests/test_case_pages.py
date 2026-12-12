@@ -72,7 +72,7 @@ def test_상세_뷰어_메뉴_이름이_라우트와_같다():
 
 @pytest.mark.parametrize("role", ["uploader", "admin"])
 def test_등록자와_관리자는_화면에서_케이스를_등록한다(repo, tmp_path, role):
-    at = open_menu(login_as(repo, tmp_path, role), "➕ 케이스 등록")
+    at = open_menu(login_as(repo, tmp_path, role), "케이스 등록")
     at.selectbox[0].set_value("chest_xray_pa")
     main_buttons(at, "등록")[0].click().run()
     assert not at.exception
@@ -86,20 +86,20 @@ def test_등록자와_관리자는_화면에서_케이스를_등록한다(repo, 
 
 
 def test_검사_구분을_고르지_않으면_이유를_보여_준다(repo, tmp_path):
-    at = open_menu(login_as(repo, tmp_path, "uploader"), "➕ 케이스 등록")
+    at = open_menu(login_as(repo, tmp_path, "uploader"), "케이스 등록")
     main_buttons(at, "등록")[0].click().run()
     assert any("검사 구분" in e.value for e in at.error)
     assert repo.list_cases() == []
 
 
 def test_검토자에게는_등록_폼_대신_안내가_보인다(repo, tmp_path):
-    at = open_menu(login_as(repo, tmp_path, "reviewer"), "➕ 케이스 등록")
+    at = open_menu(login_as(repo, tmp_path, "reviewer"), "케이스 등록")
     assert any("관리자와 등록자만" in i.value for i in at.info)
     assert not main_buttons(at, "등록")
 
 
 def test_역할이_없으면_등록도_업로드도_안내만_보인다(repo, tmp_path):
-    at = open_menu(login_as(repo, tmp_path, None), "➕ 케이스 등록")
+    at = open_menu(login_as(repo, tmp_path, None), "케이스 등록")
     assert len(at.info) >= 2
     assert not at.main.button
 
@@ -125,13 +125,13 @@ def table_ids(at):
 
 
 def test_관리자는_전체를_본다(repo, tmp_path, three_cases):
-    at = open_menu(login_as(repo, tmp_path, "admin"), "📁 케이스 목록")
+    at = open_menu(login_as(repo, tmp_path, "admin"), "케이스 목록")
     assert table_ids(at) == {c.case_id for c in three_cases}
 
 
 def test_등록자는_자기가_등록한_것만_본다(repo, tmp_path, three_cases):
     mine_pa, mine_ap, _ = three_cases
-    at = open_menu(login_as(repo, tmp_path, "uploader"), "📁 케이스 목록")
+    at = open_menu(login_as(repo, tmp_path, "uploader"), "케이스 목록")
     assert table_ids(at) == {mine_pa.case_id, mine_ap.case_id}
     df = at.dataframe[0].value.set_index("케이스 ID")
     assert df.loc[mine_ap.case_id, "상태"] == "배정"  # 상태는 한국어로
@@ -140,7 +140,7 @@ def test_등록자는_자기가_등록한_것만_본다(repo, tmp_path, three_ca
 
 def test_필터로_원하는_케이스만_남는다(repo, tmp_path, three_cases):
     mine_pa, mine_ap, other = three_cases
-    at = open_menu(login_as(repo, tmp_path, "admin"), "📁 케이스 목록")
+    at = open_menu(login_as(repo, tmp_path, "admin"), "케이스 목록")
 
     at.selectbox[0].set_value("chest_xray_ap").run()  # 검사 구분
     assert table_ids(at) == {mine_ap.case_id}
@@ -156,7 +156,7 @@ def test_필터로_원하는_케이스만_남는다(repo, tmp_path, three_cases)
 
 def test_케이스_ID로_찾는다(repo, tmp_path, three_cases):
     _, mine_ap, _ = three_cases
-    at = open_menu(login_as(repo, tmp_path, "admin"), "📁 케이스 목록")
+    at = open_menu(login_as(repo, tmp_path, "admin"), "케이스 목록")
     at.text_input[0].input(mine_ap.case_id).run()
     assert table_ids(at) == {mine_ap.case_id}
 
@@ -166,13 +166,13 @@ def test_케이스_ID로_찾는다(repo, tmp_path, three_cases):
 
 def test_볼_권한이_없는_케이스는_ID로도_못_본다(repo, tmp_path, three_cases):
     other = three_cases[2]
-    at = open_menu(login_as(repo, tmp_path, "uploader"), "📁 케이스 목록")
+    at = open_menu(login_as(repo, tmp_path, "uploader"), "케이스 목록")
     at.text_input[0].input(other.case_id).run()
     assert at.error and not at.dataframe
 
 
 def test_역할이_없으면_목록_대신_안내(repo, tmp_path, three_cases):
-    at = open_menu(login_as(repo, tmp_path, None), "📁 케이스 목록")
+    at = open_menu(login_as(repo, tmp_path, None), "케이스 목록")
     assert at.warning and not at.dataframe
 
 
@@ -184,12 +184,12 @@ def assignee_options(at):
 
 
 def test_관리자는_담당자_필터에서_모든_검토자를_고른다(repo, tmp_path, three_cases):
-    at = open_menu(login_as(repo, tmp_path, "admin"), "📁 케이스 목록")
+    at = open_menu(login_as(repo, tmp_path, "admin"), "케이스 목록")
     assert assignee_options(at) == ["전체", "미배정", "r1@example.com", "r2@example.com"]
 
 
 def test_등록자는_자기_케이스의_담당자만_보고_다른_검토자_이메일은_못_본다(repo, tmp_path, three_cases):
-    at = open_menu(login_as(repo, tmp_path, "uploader"), "📁 케이스 목록")
+    at = open_menu(login_as(repo, tmp_path, "uploader"), "케이스 목록")
     assert assignee_options(at) == ["전체", "미배정", "r1@example.com"]
     df = at.dataframe[0].value
     assert "r2@example.com" not in set(df["담당자"]) | set(df["등록자"])
@@ -199,5 +199,5 @@ def test_관리자가_아니면_전체_사용자_목록을_읽지_않는다(monk
     calls = []
     original = repo.list_users
     monkeypatch.setattr(repo, "list_users", lambda **kw: calls.append(1) or original(**kw))
-    open_menu(login_as(repo, tmp_path, "uploader"), "📁 케이스 목록")
+    open_menu(login_as(repo, tmp_path, "uploader"), "케이스 목록")
     assert calls == []
