@@ -1,0 +1,7 @@
+# AI 분류 모델용 패키지 (선택 설치). 앱의 다른 기능은 이 파일 없이도 동작하고, CI도 설치하지 않는다.
+# torch는 CPU 전용으로 먼저 설치한다(README의 "AI 모델 설치"). 그냥 설치하면 Linux에서는 GPU용(수 GB)이 받아진다.
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   pip install -r requirements-ai.txt
+torch
+torchvision
+torchxrayvision>=1.2.0  # TorchXRayVision (Apache-2.0), 가중치 densenet121-res224-rsna
