@@ -2,6 +2,8 @@
 
 - 케이스는 `st.session_state["selected_case_id"]`(케이스 목록에서 고른 것)를 쓴다.
 - 박스는 데이터의 정답 표시이며 AI 결과가 아니다. AI 추론 결과는 오른쪽의 별도 영역에 나온다(내용은 AI 추론 작업에서 채운다).
+- 측정(거리·넓이): 박스와 같은 좌표 입력 방식. 저장값(좌표·값·단위)을 그대로 보여 주고 다시 계산하지 않는다.
+  영상 위에는 분홍색(거리는 선, 넓이는 점선 사각형)으로 겹쳐 그린다. 정답 박스(노란 실선)와 섞이지 않는다.
 - 박스 그리기 방식: 좌표 입력칸. (streamlit-drawable-canvas는 설치는 되지만 최신 Streamlit의 배경 영상 API와
   맞지 않는 것으로 알려져 있고, Windows·JCloud 설치 부담이 있어 쓰지 않는다.)
 - ROI 통계 기준: 원본 픽셀 값(rescale 적용, windowing 전).
@@ -18,7 +20,26 @@ from app.core.annotations import Box
 from app.core.case_filter import KST
 from app.core.dicom import DicomImage, DicomReadError, load_dicom
 from app.core.roi import RoiError, roi_stats
-from app.core.viewer import MAX_ZOOM, MIN_ZOOM, overlay_boxes, roi_to_dict, stats_to_dict, zoom_image
+from app.core.measure import (
+    KIND_AREA,
+    KIND_DISTANCE,
+    KIND_LABELS as MEASURE_KIND_LABELS,
+    NO_SPACING_NOTICE,
+    MeasureError,
+    format_measurement,
+    measure_area,
+    measure_distance,
+)
+from app.core.viewer import (
+    MAX_ZOOM,
+    MIN_ZOOM,
+    MeasureOverlay,
+    overlay_boxes,
+    overlay_measurements,
+    roi_to_dict,
+    stats_to_dict,
+    zoom_image,
+)
 from app.core.windowing import WindowingError, apply_window, default_window
 from app.services.annotations import (
     AnnotationEditError,
@@ -30,6 +51,13 @@ from app.services.annotations import (
 from app.services.cases import CaseError, get_visible_case
 from app.services.firebase_client import get_repo_or_stop
 from app.services.images import ImageError, list_case_images, load_stored_image
+from app.services.measurements import (
+    MeasurementEditError,
+    add_area,
+    add_distance,
+    delete_image_measurement,
+    list_image_measurements,
+)
 from app.services.permissions import ANNOTATION_EDIT, RUN_EXECUTE, PermissionDenied, can
 from app.services.processing import (
     ALGORITHM_LABELS,
@@ -134,6 +162,11 @@ def render_viewer_page() -> None:
     except (PermissionDenied, AnnotationEditError) as err:
         st.error(err.message)
         return
+    try:
+        measurements = list_image_measurements(repo, actor, image.image_id)
+    except (PermissionDenied, MeasurementEditError) as err:
+        st.error(err.message)
+        return
     boxes = [Box(a.x, a.y, a.width, a.height) for a in annotations]
     roi = st.session_state.get(f"roi-{image.image_id}")
 
@@ -151,9 +184,12 @@ def render_viewer_page() -> None:
             )
         else:
             st.caption("이 영상에는 박스가 없습니다.")
+        _render_measure_list(repo, actor, case, image, measurements)
     viewer_slot = left.container()
 
-    tab_box, tab_roi, tab_run, tab_hist = st.tabs(["박스 편집", "ROI 분석", "영상 처리", "이력"])
+    tab_box, tab_measure, tab_roi, tab_run, tab_hist = st.tabs(["박스 편집", "측정", "ROI 분석", "영상 처리", "이력"])
+    with tab_measure:
+        pending = _render_measure_tool(repo, storage, actor, case, image, dicom)
     with tab_box:
         _render_box_editor(repo, storage, actor, case, image, annotations, dicom)
     with tab_roi:
@@ -166,14 +202,141 @@ def render_viewer_page() -> None:
     with viewer_slot:
         st.markdown("#### 원본 영상")
         rois = [Box(*map(float, (roi["x"], roi["y"], roi["width"], roi["height"])))] if roi else []
-        _show(gray, zoom, boxes, rois)
-        st.caption("노란 박스: 정답 표시 · 하늘색 박스: 지정한 ROI")
+        overlays = [_to_overlay(m) for m in measurements] + ([pending] if pending else [])
+        _show(gray, zoom, boxes, rois, overlays)
+        st.caption("노란 박스: 정답 표시 · 하늘색 박스: 지정한 ROI · 분홍색: 저장된 측정 · 초록색: 저장 전 미리보기")
 
 
-def _show(gray, zoom: float, boxes: list[Box] | None = None, rois: list[Box] | None = None) -> None:
+def _show(
+    gray, zoom: float, boxes: list[Box] | None = None, rois: list[Box] | None = None,
+    measures: list[MeasureOverlay] | None = None,
+) -> None:
     rgb = overlay_boxes(zoom_image(gray, zoom), boxes or [], zoom, rois=rois)
+    if measures:
+        rgb = overlay_measurements(rgb, measures, zoom)
     with st.container(height=min(700, rgb.shape[0] + 20)):
         st.image(rgb, width=rgb.shape[1])
+
+
+# ---------------------------------------------------------------- 측정
+
+
+def _overlay_text(kind: str, value: float, unit: str, width, height) -> str:
+    """영상 위에 쓸 글자. 그리기 글꼴이 ×, ², ³을 못 그려서 ASCII로 바꾼다."""
+    return format_measurement(kind, value, unit, width, height).replace("×", "x").replace("²", "2")
+
+
+def _to_overlay(m) -> MeasureOverlay:
+    """저장된 측정을 그대로 그린다(값은 저장값, 다시 계산하지 않는다)."""
+    return MeasureOverlay(m.kind, m.coords, _overlay_text(m.kind, m.value, m.unit, m.width, m.height))
+
+
+def _author_email(repo, cache: dict, uid: str) -> str:
+    if uid not in cache:
+        user = repo.get_user(uid)
+        cache[uid] = user.email if user else uid
+    return cache[uid]
+
+
+def _spacing_text(m) -> str:
+    return "없음" if m.pixel_spacing is None else f"{m.pixel_spacing[0]:g} × {m.pixel_spacing[1]:g} mm"
+
+
+def _render_measure_list(repo, actor, case, image, measurements) -> None:
+    """영상 옆 측정 목록: 종류, 값, 작성자, 시간. 권한이 있으면 삭제할 수 있다."""
+    st.markdown("#### 측정")
+    if not measurements:
+        st.caption("이 영상에는 측정이 없습니다.")
+        return
+    emails: dict = {}
+    st.dataframe(
+        [
+            {
+                "종류": MEASURE_KIND_LABELS[m.kind],
+                "값": format_measurement(m.kind, m.value, m.unit, m.width, m.height),
+                "작성자": _author_email(repo, emails, m.author_uid),
+                "시간": m.created_at.astimezone(KST).strftime("%m-%d %H:%M"),
+            }
+            for m in measurements
+        ],
+        hide_index=True,
+        use_container_width=True,
+    )
+    if not can(actor, ANNOTATION_EDIT, case):
+        return
+    names = {
+        m.measurement_id: f"{n}. {MEASURE_KIND_LABELS[m.kind]} {format_measurement(m.kind, m.value, m.unit, m.width, m.height)}"
+        for n, m in enumerate(measurements, 1)
+    }
+    pick = st.selectbox("삭제할 측정", list(names), format_func=names.get, key=f"mdel-sel-{image.image_id}")
+    if st.button("측정 삭제", key=f"mdel-{image.image_id}"):
+        try:
+            delete_image_measurement(repo, actor, image.image_id, pick)
+        except (MeasurementEditError, PermissionDenied) as err:
+            st.error(err.message)
+            return
+        st.toast("측정을 삭제했습니다.")
+        st.rerun()
+
+
+def _render_measure_tool(repo, storage, actor, case, image, dicom) -> MeasureOverlay | None:
+    """측정 도구: 거리/넓이 선택 → 좌표 입력 → 저장. 저장 전 미리보기(MeasureOverlay)를 돌려준다."""
+    spacing = dicom.meta.pixel_spacing
+    if spacing is None:
+        st.warning(NO_SPACING_NOTICE)
+    else:
+        st.caption(f"이 영상의 PixelSpacing: 행 {spacing[0]:g} mm × 열 {spacing[1]:g} mm (영상마다 다릅니다)")
+    if not can(actor, ANNOTATION_EDIT, case):
+        st.info("측정은 관리자와 담당 검토자만 추가·삭제할 수 있습니다. 저장된 측정은 영상과 목록에서 볼 수 있습니다.")
+        return None
+    cols, rows = dicom.meta.columns, dicom.meta.rows
+    st.caption(f"좌표는 원본 픽셀 기준입니다. (가로 0~{cols}, 세로 0~{rows}, 왼쪽 위가 원점)")
+    kind = st.radio(
+        "도구", [KIND_DISTANCE, KIND_AREA], format_func=MEASURE_KIND_LABELS.get, horizontal=True,
+        key=f"mkind-{image.image_id}",
+    )
+    k = f"{image.image_id}-{kind}"
+    c = st.columns(4)
+    if kind == KIND_DISTANCE:
+        x1 = c[0].number_input("점 1 x", min_value=0.0, max_value=float(cols), value=0.0, step=1.0, key=f"mx1-{k}")
+        y1 = c[1].number_input("점 1 y", min_value=0.0, max_value=float(rows), value=0.0, step=1.0, key=f"my1-{k}")
+        x2 = c[2].number_input("점 2 x", min_value=0.0, max_value=float(cols), value=min(100.0, float(cols)), step=1.0, key=f"mx2-{k}")
+        y2 = c[3].number_input("점 2 y", min_value=0.0, max_value=float(rows), value=0.0, step=1.0, key=f"my2-{k}")
+        coords = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+        try:
+            r = measure_distance((x1, y1), (x2, y2), spacing, cols, rows)
+            text, shown, ok = _overlay_text(kind, r.value, r.unit, None, None), format_measurement(kind, r.value, r.unit), True
+        except MeasureError as err:
+            st.caption(f"미리보기 없음: {err}")
+            text, shown, ok = "", "", False
+    else:
+        x = c[0].number_input("x", min_value=0.0, max_value=float(cols), value=0.0, step=1.0, key=f"mx-{k}")
+        y = c[1].number_input("y", min_value=0.0, max_value=float(rows), value=0.0, step=1.0, key=f"my-{k}")
+        w = c[2].number_input("width", min_value=0.0, max_value=float(cols), value=min(50.0, float(cols)), step=1.0, key=f"mw-{k}")
+        h = c[3].number_input("height", min_value=0.0, max_value=float(rows), value=min(50.0, float(rows)), step=1.0, key=f"mh-{k}")
+        coords = {"x": x, "y": y, "width": w, "height": h}
+        try:
+            r = measure_area(Box(x, y, w, h), spacing, cols, rows)
+            text, ok = _overlay_text(kind, r.value, r.unit, r.width, r.height), True
+            shown = format_measurement(kind, r.value, r.unit, r.width, r.height)
+        except (MeasureError, ValueError) as err:
+            st.caption(f"미리보기 없음: {err}")
+            text, shown, ok = "", "", False
+    if ok:
+        st.caption(f"미리보기(초록색): {shown}. 저장하면 서버가 다시 계산해 기록합니다.")
+
+    if st.button("측정 저장", type="primary", key=f"msave-{k}"):
+        try:
+            if kind == KIND_DISTANCE:
+                add_distance(repo, storage, actor, image_id=image.image_id, **coords)
+            else:
+                add_area(repo, storage, actor, image_id=image.image_id, **coords)
+        except (MeasurementEditError, PermissionDenied) as err:
+            st.error(err.message)
+            return MeasureOverlay(kind, coords, text, pending=True) if ok else None
+        st.toast("측정을 저장했습니다.")
+        st.rerun()
+    return MeasureOverlay(kind, coords, text, pending=True) if ok else None
 
 
 # ---------------------------------------------------------------- 박스 편집
