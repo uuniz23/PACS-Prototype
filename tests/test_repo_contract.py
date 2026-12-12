@@ -762,6 +762,59 @@ def test_메모_본문은_공백을_포함해_그대로_저장된다(repo, case)
     assert repo.list_notes(case.case_id)[0].body == body == n.body
 
 
+def test_메모의_기본_종류는_memo이고_이전_판과_meta는_비어_있다(repo, case):
+    n = repo.add_note(case_id=case.case_id, body="a", author_uid="u")
+    assert (n.kind, n.replaces_note_id, n.meta) == ("memo", None, {})
+    assert repo.list_notes(case.case_id)[0] == n
+
+
+@pytest.mark.parametrize("kind", ["memo", "report", "resubmit"])
+def test_메모_종류를_저장하고_조회한다(repo, case, kind):
+    repo.add_note(case_id=case.case_id, body="a", author_uid="u", kind=kind, meta={"run_ids": ["r1", "r2"]})
+    (n,) = repo.list_notes(case.case_id)
+    assert n.kind == kind and n.meta == {"run_ids": ["r1", "r2"]}
+
+
+@pytest.mark.parametrize("kind", ["", "note", None, "MEMO"])
+def test_알_수_없는_메모_종류는_거부(repo, case, kind):
+    with pytest.raises(InvalidValueError):
+        repo.add_note(case_id=case.case_id, body="a", author_uid="u", kind=kind)
+    assert repo.list_notes(case.case_id) == []
+
+
+def test_새_판을_추가해도_이전_판이_남는다(repo, case):
+    first = repo.add_note(case_id=case.case_id, body="v1", author_uid="u")
+    tick()
+    second = repo.add_note(case_id=case.case_id, body="v2", author_uid="u", replaces_note_id=first.note_id)
+    notes = repo.list_notes(case.case_id)
+    assert [n.body for n in notes] == ["v1", "v2"]
+    assert [n.replaces_note_id for n in notes] == [None, first.note_id]
+    assert second.replaces_note_id == first.note_id
+
+
+def test_다른_케이스나_없는_글이나_다른_종류는_이전_판으로_지정할_수_없다(repo, case):
+    other = repo.create_case(exam_type="t", registrant_uid="u")
+    foreign = repo.add_note(case_id=other.case_id, body="x", author_uid="u")
+    mine = repo.add_note(case_id=case.case_id, body="y", author_uid="u")
+    for bad, kind in [(foreign.note_id, "memo"), ("nope", "memo"), ("a/b", "memo"), (mine.note_id, "report")]:
+        with pytest.raises(InvalidValueError):
+            repo.add_note(case_id=case.case_id, body="z", author_uid="u", kind=kind, replaces_note_id=bad)
+    assert [n.body for n in repo.list_notes(case.case_id)] == ["y"]
+
+
+def test_meta를_바꿔도_저장된_값은_그대로(repo, case):
+    meta = {"run_ids": ["r1"]}
+    n = repo.add_note(case_id=case.case_id, body="a", author_uid="u", kind="report", meta=meta)
+    meta["run_ids"].append("r2")
+    n.meta["run_ids"].append("r3")
+    assert repo.list_notes(case.case_id)[0].meta == {"run_ids": ["r1"]}
+
+
+def test_meta가_dict가_아니면_거부(repo, case):
+    with pytest.raises(InvalidValueError):
+        repo.add_note(case_id=case.case_id, body="a", author_uid="u", meta=["x"])  # type: ignore[arg-type]
+
+
 # ---------------------------------------------------------------- 격리·불변
 
 
