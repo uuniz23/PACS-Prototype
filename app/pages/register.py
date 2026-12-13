@@ -13,6 +13,7 @@ import streamlit as st
 from app.components.session import get_actor
 from app.components.storage_setup import get_storage_or_stop
 from app.core.case_filter import KST, registered_on
+from app.core.image_check import DUPLICATE, describe
 from app.services.cases import EXAM_TYPES, CaseError, exam_label, list_visible_cases, register_case, status_label
 from app.services.firebase_client import get_repo_or_stop
 from app.services.images import ImageError, list_case_images, upload_image
@@ -113,14 +114,32 @@ def _render_upload(repo, actor: dict) -> None:
 
     last = st.session_state.pop(_LAST_UPLOAD_KEY, None)
     if last is not None:
-        _show_upload_result(last)
+        _show_upload_result(last, by_id[case_id].exam_type if case_id in by_id else "")
 
     _show_case_images(repo, actor, case_id)
 
 
-def _show_upload_result(result) -> None:
+def _check_lines(codes, meta, exam_type: str, duplicates) -> list[str]:
+    lines = []
+    for code in codes:
+        text = describe(code, meta, exam_type)
+        if code == DUPLICATE and duplicates:
+            text += " 먼저 올린 케이스: " + ", ".join(sorted({d.case_id[:8] + "…" for d in duplicates}))
+        lines.append(f"- {text}")
+    return lines
+
+
+def _show_upload_result(result, exam_type: str) -> None:
     image, meta = result.image, result.meta
     st.success("영상을 올렸습니다.")
+    codes = image.check_codes or ()
+    if codes:
+        st.warning(
+            "**자동 점검에서 확인할 것이 있습니다.** 등록은 되었고, 케이스 목록에 '확인 필요'로 표시됩니다. "
+            "검토 전에 확인해 주세요.\n\n" + "\n".join(_check_lines(codes, meta, exam_type, result.duplicates))
+        )
+    else:
+        st.caption("자동 점검 통과: 촬영 방향, 촬영 부위, 모달리티, PixelSpacing, 중복 등록을 확인했습니다.")
     col1, col2, col3 = st.columns(3)
     col1.metric("크기", f"{image.size_bytes / 1024:,.1f} KB")
     col2.metric("영상 크기", f"{meta.columns} × {meta.rows}")
@@ -149,6 +168,7 @@ def _show_case_images(repo, actor: dict, case_id: str) -> None:
                 "영상 ID": img.image_id,
                 "크기(KB)": round(img.size_bytes / 1024, 1),
                 "sha256": img.sha256[:16] + "…",
+                "자동 점검": "점검 전" if img.check_codes is None else f"확인 필요 {len(img.check_codes)}" if img.check_codes else "통과",
                 "올린 시간": img.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M"),
             }
             for img in images

@@ -277,3 +277,104 @@ def test_케이스가_하나도_없어도_관리자는_삭제_기록을_본다(r
     at = login_as(repo, tmp_path, "admin")
     assert any({"old-case", "예전 테스트"} <= _cells(df) for df in at.dataframe)
     assert not main_buttons(at, "케이스 삭제")  # 지울 케이스가 없으면 폼은 없다
+
+
+# ---------------------------------------------------------------- 등록 영상 자동 점검 (특화 기능 2)
+
+
+def _add_image(repo, case, image_id, check_codes):
+    return repo.add_image(
+        case_id=case.case_id, rel_path=f"{case.case_id}/{image_id}/original.dcm", fmt="dicom", size_bytes=1,
+        sha256=(image_id[0] * 64 if image_id[0] in "abcdef" else "a" * 64), uploader_uid="a", image_id=image_id,
+        check_codes=check_codes,
+    )
+
+
+def test_목록에_자동_점검_열이_있고_확인_필요만_모아_본다(repo, tmp_path, three_cases):
+    mine_pa, mine_ap, other = three_cases
+    _add_image(repo, mine_pa, "bad1", ["view_mismatch"])
+    _add_image(repo, mine_pa, "bad2", ["no_spacing"])
+    _add_image(repo, mine_ap, "fine", [])
+    at = open_menu(login_as(repo, tmp_path, "admin"), "케이스 목록")
+    table = at.dataframe[0].value
+    marks = dict(zip(table["케이스 ID"], table["자동 점검"]))
+    assert marks[mine_pa.case_id] == "확인 필요 2" and marks[mine_ap.case_id] == "" and marks[other.case_id] == ""
+    at.toggle(key="case_only_flagged").set_value(True).run()
+    assert table_ids(at) == {mine_pa.case_id}
+
+
+def test_관리자는_점검_전_영상을_목록에서_점검한다(repo, tmp_path, three_cases):
+    import io
+
+    import numpy as np
+
+    from app.services.storage import FileStorage
+    from tests.conftest import build_dataset
+
+    mine_pa = three_cases[0]
+    buf = io.BytesIO()
+    build_dataset(np.zeros((64, 48), dtype=np.uint16), ViewPosition="AP").save_as(buf, enforce_file_format=True)
+    saved = FileStorage(tmp_path / "uploads").save(f"{mine_pa.case_id}/old/original.dcm", buf.getvalue())
+    repo.add_image(
+        case_id=mine_pa.case_id, rel_path=saved.rel_path, fmt="dicom", size_bytes=saved.size_bytes,
+        sha256=saved.sha256, uploader_uid="a", image_id="old",
+    )
+    at = open_menu(login_as(repo, tmp_path, "admin"), "케이스 목록")
+    main_buttons(at, "목록의 케이스 점검하기")[0].click().run()
+    assert not at.exception
+    assert any("영상 1장을 점검했습니다(확인 필요 1장)" in s.value for s in at.success)
+    assert repo.get_image("old").check_codes == ("view_mismatch",)
+    table = at.dataframe[0].value
+    assert dict(zip(table["케이스 ID"], table["자동 점검"]))[mine_pa.case_id] == "확인 필요 1"
+
+
+@pytest.mark.parametrize("role", ["reviewer", "uploader"])
+def test_관리자가_아니면_점검_전_영상_점검이_보이지_않는다(repo, tmp_path, three_cases, role):
+    at = open_menu(login_as(repo, tmp_path, role), "케이스 목록")
+    assert not main_buttons(at, "목록의 케이스 점검하기")
+    assert not [e for e in at.expander if "점검 전 영상" in e.label]
+
+
+def test_업로드_결과에_점검_문제와_먼저_올린_케이스를_보여준다():
+    def script():
+        from app.core.dicom import DicomMeta
+        from app.pages.register import _show_upload_result
+        from app.services.images import UploadResult
+        from app.services.repo import ImageRecord
+        from datetime import datetime, timezone
+
+        meta = DicomMeta(
+            rows=64, columns=48, photometric_interpretation="MONOCHROME2", bits_stored=12, rescale_slope=1.0,
+            rescale_intercept=0.0, window_center=None, window_width=None, pixel_spacing=(0.14, 0.14),
+            modality="CR", body_part="CHEST", view_position="AP",
+        )
+        now = datetime.now(timezone.utc)
+        image = ImageRecord("i2", "case2", "p", "dicom", 1, "a" * 64, "u", now, ("view_mismatch", "duplicate"))
+        first = ImageRecord("i1", "case1abcdefgh", "p", "dicom", 1, "a" * 64, "u", now, ())
+        _show_upload_result(UploadResult(image=image, meta=meta, duplicates=(first,)), "chest_xray_pa")
+
+    at = AppTest.from_function(script).run()
+    assert not at.exception
+    (warning,) = at.warning
+    assert "검사 구분(PA)과 DICOM 촬영 방향(AP)이 다릅니다" in warning.value
+    assert "먼저 올린 케이스: case1abc…" in warning.value
+
+
+def test_점검을_통과한_업로드는_통과_안내만_보인다():
+    def script():
+        from app.core.dicom import DicomMeta
+        from app.pages.register import _show_upload_result
+        from app.services.images import UploadResult
+        from app.services.repo import ImageRecord
+        from datetime import datetime, timezone
+
+        meta = DicomMeta(
+            rows=64, columns=48, photometric_interpretation="MONOCHROME2", bits_stored=12, rescale_slope=1.0,
+            rescale_intercept=0.0, window_center=None, window_width=None, pixel_spacing=(0.14, 0.14),
+            modality="CR", body_part="CHEST", view_position="PA",
+        )
+        image = ImageRecord("i1", "c", "p", "dicom", 1, "a" * 64, "u", datetime.now(timezone.utc), ())
+        _show_upload_result(UploadResult(image=image, meta=meta), "chest_xray_pa")
+
+    at = AppTest.from_function(script).run()
+    assert not at.warning and any("자동 점검 통과" in c.value for c in at.caption)

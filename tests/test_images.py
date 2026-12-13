@@ -264,3 +264,76 @@ def test_정리하다_실패해도_원래_오류를_가리지_않는다(tmp_path
     case = register_case(repo, UPLOADER, exam_type="chest_xray_pa")
     with pytest.raises(ImageError, match="취소"):
         upload(repo, UndeletableStorage(tmp_path / "u"), UPLOADER, case)
+
+
+# ---------------------------------------------------------------- 등록 영상 자동 점검 (특화 기능 2)
+
+
+def test_정상_영상은_점검을_통과한_결과가_저장된다(repo, storage, case):
+    result = upload(repo, storage, ADMIN, case)
+    assert result.image.check_codes == () and repo.get_image(result.image.image_id).check_codes == ()
+    assert result.duplicates == ()
+
+
+def test_검사_구분과_촬영_방향이_다르면_점검_필요로_저장되지만_등록은_된다(repo, storage, case):
+    result = upload(repo, storage, ADMIN, case, data=dicom_bytes(ViewPosition="AP"))  # 케이스는 PA
+    assert result.image.check_codes == ("view_mismatch",)
+    assert [i.image_id for i in repo.list_flagged_images()] == [result.image.image_id]
+    assert len(repo.list_images(case.case_id)) == 1
+
+
+def test_같은_파일을_다시_올리면_중복으로_표시하고_먼저_올린_영상을_알려준다(repo, storage, case):
+    first = upload(repo, storage, ADMIN, case)
+    second = upload(repo, storage, ADMIN, case)
+    assert second.image.check_codes == ("duplicate",)
+    assert [i.image_id for i in second.duplicates] == [first.image.image_id]
+
+
+def test_여러_문제를_정해진_순서로_저장한다(repo, storage, case):
+    data = dicom_bytes(ViewPosition="LL", Modality="MR", PixelSpacing=None)
+    assert upload(repo, storage, ADMIN, case, data=data).image.check_codes == ("view_mismatch", "not_xray", "no_spacing")
+
+
+def test_화면용_점검은_점검_전_영상도_계산하고_중복은_양쪽에서_보인다(repo, storage, case):
+    from app.core.dicom import load_dicom
+    from app.services.images import image_checks
+
+    first = upload(repo, storage, ADMIN, case).image
+    second = upload(repo, storage, ADMIN, case).image
+    meta = load_dicom(DICOM).meta
+    codes, others = image_checks(repo, first, meta, case.exam_type)  # 먼저 올린 쪽에도 중복이 보인다
+    assert codes == ["duplicate"] and [i.image_id for i in others] == [second.image_id]
+    legacy = repo.add_image(
+        case_id=case.case_id, rel_path=f"{case.case_id}/old/original.dcm", fmt="dicom", size_bytes=1,
+        sha256="c" * 64, uploader_uid="a1", image_id="old",
+    )
+    codes, _ = image_checks(repo, legacy, load_dicom(dicom_bytes(ViewPosition="AP")).meta, case.exam_type)
+    assert codes == ["view_mismatch"] and repo.get_image("old").check_codes is None  # 화면 계산은 저장하지 않는다
+
+
+def test_관리자는_점검_전에_올린_영상을_다시_점검해_저장한다(repo, storage, case):
+    from app.services.images import flagged_case_counts, recheck_unchecked_images
+
+    data = dicom_bytes(ViewPosition="AP")
+    saved = storage.save(f"{case.case_id}/old/original.dcm", data)
+    repo.add_image(
+        case_id=case.case_id, rel_path=saved.rel_path, fmt="dicom", size_bytes=saved.size_bytes,
+        sha256=saved.sha256, uploader_uid="a1", image_id="old",
+    )
+    repo.add_image(  # 파일이 이 서버에 없는 영상(다른 PC에서 올림)
+        case_id=case.case_id, rel_path=f"{case.case_id}/gone/original.dcm", fmt="dicom", size_bytes=1,
+        sha256="d" * 64, uploader_uid="a1", image_id="gone",
+    )
+    upload(repo, storage, ADMIN, case)  # 이미 점검된 영상은 건너뛴다
+    result = recheck_unchecked_images(repo, storage, ADMIN, [case])
+    assert (result.checked, result.flagged, result.missing) == (1, 1, ("gone",))
+    assert repo.get_image("old").check_codes == ("view_mismatch",)
+    assert flagged_case_counts(repo) == {case.case_id: 1}
+
+
+@pytest.mark.parametrize("actor", [REVIEWER, UPLOADER])
+def test_다시_점검은_관리자만_할_수_있다(repo, storage, case, actor):
+    from app.services.images import recheck_unchecked_images
+
+    with pytest.raises(PermissionDenied):
+        recheck_unchecked_images(repo, storage, actor, [case])

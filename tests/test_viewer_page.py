@@ -542,3 +542,11 @@ def test_박스_모드에서_두_번_클릭하면_박스_좌표칸이_채워진�
 
     at = AppTest.from_function(script).run()
     assert [t.value for t in at.text] == ["[8.0, 16.0, 24.0, 32.0]"]
+
+
+def test_뷰어_영상_정보에_자동_점검_결과가_보인다(repo, tmp_path):
+    case, images = make_case(repo, tmp_path)  # 같은 파일을 두 장 올렸다 → 두 번째는 중복 등록
+    at = open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
+    md = " ".join(m.value for m in at.markdown)
+    assert "자동 점검: 확인 필요 1" in md
+    assert any("같은 파일이 이미 등록되어" in c.value and "같은 파일: 케이스" in c.value for c in at.caption)

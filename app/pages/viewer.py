@@ -83,7 +83,8 @@ from app.services.annotations import (
 )
 from app.services.cases import CaseError, exam_label, get_visible_case, status_label
 from app.services.firebase_client import get_repo_or_stop
-from app.services.images import ImageError, list_case_images, load_stored_image
+from app.core.image_check import DUPLICATE, describe
+from app.services.images import ImageError, image_checks, list_case_images, load_stored_image
 from app.services.measurements import (
     MeasurementEditError,
     add_area,
@@ -219,7 +220,7 @@ def render_viewer_page() -> None:
         return
     left, right = st.columns([5, 2], gap="medium")  # 오른쪽 카드가 너무 좁으면 글자가 한두 자씩 줄바꿈된다
     with right:  # AI 버튼을 누른 결과가 영상 모서리 글자에도 바로 나오도록 오른쪽을 먼저 그린다
-        _render_image_info(case, image, dicom)
+        _render_image_info(repo, case, image, dicom)
         with st.container(border=True, key="card-ai"):
             _render_ai(repo, storage, actor, case, image)
         with st.container(border=True, key="card-measure"):
@@ -492,7 +493,7 @@ def _corner_lines(repo, actor, case, image, n: int, total: int, dicom, level, wi
     }
 
 
-def _render_image_info(case, image, dicom) -> None:
+def _render_image_info(repo, case, image, dicom) -> None:
     """오른쪽 맨 위 카드: DICOM에서 읽은 영상 정보. 검사 구분과 DICOM 촬영 방향이 다르면 알려 준다."""
     m = dicom.meta
     spacing = m.pixel_spacing
@@ -509,9 +510,27 @@ def _render_image_info(case, image, dicom) -> None:
             "".join(f"<div class='pacs-kv'><span>{k}</span><span>{v}</span></div>" for k, v in rows),
             unsafe_allow_html=True,
         )
-        expected = {"chest_xray_pa": "PA", "chest_xray_ap": "AP"}.get(case.exam_type)
-        if expected and m.view_position and m.view_position.upper() != expected:
-            st.caption(f"검사 구분({expected})과 DICOM 촬영 방향({m.view_position})이 다릅니다. 등록 정보를 확인해 주세요.")
+        _render_image_checks(repo, case, image, dicom)
+
+
+def _render_image_checks(repo, case, image, dicom) -> None:
+    """등록 영상 자동 점검 결과(특화 기능 2). 점검 기능 전에 올린 영상은 지금 계산해서 보여 준다."""
+    try:
+        codes, others = image_checks(repo, image, dicom.meta, case.exam_type)
+    except Exception:  # 보조 정보라 실패해도 뷰어는 연다
+        st.caption("자동 점검 결과를 읽지 못했습니다.")
+        return
+    if not codes:
+        st.markdown(":green-badge[자동 점검 통과]")
+    else:
+        st.markdown(f":orange-badge[자동 점검: 확인 필요 {len(codes)}]")
+        for code in codes:
+            text = describe(code, dicom.meta, case.exam_type)
+            if code == DUPLICATE and others:
+                text += " 같은 파일: " + ", ".join(f"케이스 {o.case_id[:8]}…" for o in others)
+            st.caption(text)
+    if image.check_codes is None:
+        st.caption("점검 기능 전에 올린 영상이라 지금 계산한 결과입니다(저장은 관리자 점검 때).")
 
 
 def _box_name(n: int, a) -> str:
