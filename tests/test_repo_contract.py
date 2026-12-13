@@ -1173,3 +1173,97 @@ def test_AI_추론_기록도_결과_경로를_적으면_같은_규칙으로_검�
     with pytest.raises(InvalidValueError):
         _run(repo, image, kind=RUN_KIND_AI, result_path=bad)
     assert repo.list_runs(image.image_id) == []
+
+
+# ---------------------------------------------------------------- 케이스 삭제와 삭제 기록
+
+
+def _fill_case(repo, case_id, img="img1"):
+    """케이스 하나에 영상·박스·측정·실행 기록·메모·상태 이력을 하나씩 더 붙인다."""
+    image = repo.add_image(
+        case_id=case_id, rel_path=f"{case_id}/{img}/original.dcm", fmt="dicom", size_bytes=1, sha256=SHA,
+        uploader_uid="u",
+    )
+    repo.add_annotation(image_id=image.image_id, x=1, y=2, width=3, height=4, label="l", author_uid="u")
+    repo.add_measurement(image_id=image.image_id, **DIST)
+    _run(repo, image)
+    repo.add_note(case_id=case_id, body="memo", author_uid="u")
+    repo.change_status(case_id, to_status="assigned", actor_uid="adm", event="assign", assignee_uid="rv")
+    return image
+
+
+def test_delete_case는_딸린_문서를_모두_지우고_수를_돌려준다(repo, case):
+    image = _fill_case(repo, case.case_id)
+    counts = repo.delete_case(case.case_id)
+    assert counts == {
+        "images": 1, "annotations": 1, "measurements": 1, "runs": 1, "notes": 1, "history": 2,  # 등록 + 배정
+    }
+    assert repo.get_case(case.case_id) is None
+    assert repo.get_image(image.image_id) is None
+    assert repo.list_images(case.case_id) == []
+    assert repo.list_annotations(image.image_id) == []
+    assert repo.list_measurements(image.image_id) == []
+    assert repo.list_runs(image.image_id) == []
+    assert repo.list_notes(case.case_id) == []
+    assert repo.list_history(case.case_id) == []
+
+
+def test_delete_case는_다른_케이스를_건드리지_않는다(repo, case):
+    _fill_case(repo, case.case_id)
+    other = repo.create_case(exam_type="chest_xray", registrant_uid="u-reg")
+    other_image = _fill_case(repo, other.case_id, img="img2")
+    repo.delete_case(case.case_id)
+    assert repo.get_case(other.case_id) is not None
+    assert len(repo.list_images(other.case_id)) == 1
+    assert len(repo.list_annotations(other_image.image_id)) == 1
+    assert len(repo.list_measurements(other_image.image_id)) == 1
+    assert len(repo.list_runs(other_image.image_id)) == 1
+    assert len(repo.list_notes(other.case_id)) == 1
+    assert len(repo.list_history(other.case_id)) == 2
+
+
+def test_delete_case_빈_케이스도_지운다(repo, case):
+    assert repo.delete_case(case.case_id) == {
+        "images": 0, "annotations": 0, "measurements": 0, "runs": 0, "notes": 0, "history": 1,
+    }
+    assert repo.get_case(case.case_id) is None
+
+
+@pytest.mark.parametrize("bad", ["nope", "", "a/b"])
+def test_delete_case_없는_케이스는_NotFoundError(repo, bad):
+    with pytest.raises(NotFoundError):
+        repo.delete_case(bad)
+
+
+def test_삭제_기록은_최신이_먼저이고_limit을_지킨다(repo):
+    for n in range(3):
+        repo.add_deletion(
+            case_id=f"c{n}", exam_type="chest_xray", status="received", registrant_uid="u",
+            reason=f"r{n}", counts={"images": n, "files": n}, actor_uid="adm",
+        )
+        tick()
+    records = repo.list_deletions()
+    assert [r.case_id for r in records] == ["c2", "c1", "c0"]
+    assert records[0].counts == {"images": 2, "files": 2} and records[0].reason == "r2"
+    assert records[0].actor_uid == "adm" and records[0].status == "received" and records[0].deletion_id
+    assert [r.case_id for r in repo.list_deletions(limit=1)] == ["c2"]
+
+
+def test_삭제_기록은_케이스를_지워도_남는다(repo, case):
+    repo.add_deletion(
+        case_id=case.case_id, exam_type=case.exam_type, status=case.status, registrant_uid=case.registrant_uid,
+        reason="정리", counts={}, actor_uid="adm",
+    )
+    repo.delete_case(case.case_id)
+    assert [r.case_id for r in repo.list_deletions()] == [case.case_id]
+
+
+@pytest.mark.parametrize("field, value", [("reason", ""), ("actor_uid", " "), ("status", "deleted"), ("case_id", "")])
+def test_삭제_기록의_잘못된_값은_거부한다(repo, field, value):
+    args = dict(
+        case_id="c", exam_type="chest_xray", status="received", registrant_uid="u", reason="r", counts={},
+        actor_uid="adm",
+    )
+    with pytest.raises(InvalidValueError):
+        repo.add_deletion(**{**args, field: value})
+    assert repo.list_deletions() == []

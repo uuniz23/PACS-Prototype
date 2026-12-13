@@ -162,7 +162,7 @@ def render_viewer_page() -> None:
         st.error(err.message)
         return
     if not sha_ok:
-        st.warning("⚠️ 원본 파일의 sha256이 저장된 값과 다릅니다. 업로드 후 파일이 바뀌었을 수 있습니다.")
+        st.warning("원본 파일의 sha256이 저장된 값과 다릅니다. 업로드 후 파일이 바뀌었을 수 있습니다.")
 
     # ---- windowing, 확대·축소 (영상 ID를 위젯 키에 넣어 영상이 바뀌면 처음 값으로 돌아간다)
     d_level, d_width = default_window(dicom)
@@ -541,24 +541,17 @@ _JUDGMENT_COLORS = {"suspect": "red", "normal": "green", "hold": "orange"}
 
 
 def _render_ai(repo, storage, actor, case, image) -> None:
-    st.markdown("#### AI 추론 결과")
-    st.caption(f"⚠️ {AI_DISCLAIMER}")
+    st.markdown("#### AI 참고 의견")
+    st.caption(AI_DISCLAIMER)
     st.caption("AI 결과는 모델이 추정한 값입니다. 영상의 노란 박스(데이터에 붙은 정답)와는 서로 다른 것입니다.")
     shown_key = f"ai-shown-{image.image_id}"
 
     if can(actor, AI_INFER, case):
-        with st.expander("임계값 설정"):
-            st.caption("의심: 이 점수 이상 · 정상: 이 점수 미만 · 그 사이는 보류")
-            t1, t2 = st.columns(2)
-            suspect = t1.number_input("의심 기준", 0.0, 1.0, 0.5, step=0.05, key=f"ai-suspect-{image.image_id}")
-            normal = t2.number_input("정상 기준", 0.0, 1.0, 0.3, step=0.05, key=f"ai-normal-{image.image_id}")
+        # 판정 기준(의심 ≥ 0.55, 정상 < 0.25)은 성능 평가로 정한 고정값이다(README "AI 모델"). 사용자는 바꾸지 않는다.
         if st.button("AI 추론", key=f"ai-run-{image.image_id}", type="primary", use_container_width=True):
             try:
                 with st.spinner("AI 추론 중입니다... 처음 실행은 모델을 불러오느라 시간이 더 걸립니다."):
-                    outcome = run_ai_inference(
-                        repo, storage, actor, image_id=image.image_id,
-                        suspect_threshold=suspect, normal_threshold=normal, load_model=_load_model,
-                    )
+                    outcome = run_ai_inference(repo, storage, actor, image_id=image.image_id, load_model=_load_model)
             except AIInferenceError as err:
                 st.error(err.message)
                 if err.reason in (NO_PACKAGE, NO_WEIGHTS):
@@ -591,9 +584,9 @@ def _show_ai_result(run) -> None:
     color = _JUDGMENT_COLORS.get(view.judgment, "gray")
     st.markdown(f"판정: **:{color}[{view.judgment_label}]**")
     st.caption(f"모델: {view.model} · 가중치 {view.weights}")
-    st.caption(f"임계값: 의심 ≥ {view.suspect_threshold} / 정상 < {view.normal_threshold}")
+    st.caption(f"판정 기준: 점수 {view.suspect_threshold} 이상 의심 · {view.normal_threshold} 미만 정상 · 그 사이 보류")
     if view.input_scaling == classifier.MINMAX:
-        st.caption("⚠️ 이 영상은 밝기 범위를 영상별로 맞춰 계산했습니다. 다른 영상과 점수를 비교할 때 주의해 주세요.")
+        st.caption("주의: 이 영상은 밝기 범위를 영상별로 맞춰 계산했습니다. 다른 영상과 점수를 비교할 때 주의해 주세요.")
     when = run.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S")
     took = "" if view.inference_seconds is None else f" · 추론 {view.inference_seconds:.2f}초"
     if view.model_load_seconds and view.model_load_seconds >= 0.5:  # 서버에서 처음 불러올 때만 보인다

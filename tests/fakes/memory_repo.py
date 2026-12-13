@@ -15,6 +15,8 @@ from datetime import datetime
 from typing import Any, Callable, TypeVar
 
 from app.services.repo import (
+    DELETION_COUNT_KEYS,
+    DeletionRecord,
     DEFAULT_LIST_LIMIT,
     AnnotationRecord,
     CaseRecord,
@@ -69,6 +71,7 @@ class InMemoryRepo:
         self._notes: dict[str, NoteRecord] = {}
         self._history: list[HistoryRecord] = []
         self._role_history: list[RoleChangeRecord] = []
+        self._deletions: list[DeletionRecord] = []
         self._order: dict[str, int] = {}  # id -> 만든 순서
 
     # ------------------------------------------------------------ 내부 도구
@@ -513,6 +516,68 @@ class InMemoryRepo:
         return self._sorted(hits, lambda n: n.note_id, newest_first=False)
 
     # ------------------------------------------------------------ history
+
+    # ------------------------------------------------------------ 케이스 삭제
+
+    def delete_case(self, case_id: str) -> dict[str, int]:
+        self._need_case(case_id)
+        image_ids = {i.image_id for i in self._images.values() if i.case_id == case_id}
+        by_image = {
+            "annotations": self._annotations,
+            "measurements": self._measurements,
+            "runs": self._runs,
+        }
+        counts = {key: 0 for key in DELETION_COUNT_KEYS}
+        for name, store in by_image.items():
+            gone = [k for k, r in store.items() if r.image_id in image_ids]
+            for k in gone:
+                del store[k]
+            counts[name] = len(gone)
+        for name, store in (("images", self._images), ("notes", self._notes)):
+            gone = [k for k, r in store.items() if r.case_id == case_id]
+            for k in gone:
+                del store[k]
+            counts[name] = len(gone)
+        before = len(self._history)
+        self._history = [h for h in self._history if h.case_id != case_id]
+        counts["history"] = before - len(self._history)
+        del self._cases[case_id]
+        return counts
+
+    def add_deletion(
+        self,
+        *,
+        case_id: str,
+        exam_type: str,
+        status: str,
+        registrant_uid: str,
+        reason: str,
+        counts: dict[str, int],
+        actor_uid: str,
+    ) -> DeletionRecord:
+        require_text(case_id, "case_id")
+        require_text(exam_type, "exam_type")
+        require_status(status, "status")
+        require_text(registrant_uid, "registrant_uid")
+        require_text(reason, "reason")
+        require_text(actor_uid, "actor_uid")
+        record = DeletionRecord(
+            deletion_id=new_id(),
+            case_id=case_id,
+            exam_type=exam_type,
+            status=status,
+            registrant_uid=registrant_uid,
+            reason=reason,
+            counts={str(k): int(v) for k, v in counts.items()},
+            actor_uid=actor_uid,
+            created_at=self._clock(),
+        )
+        self._deletions.append(record)
+        return self._out(record)
+
+    def list_deletions(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[DeletionRecord]:
+        require_limit(limit)
+        return [self._out(r) for r in reversed(self._deletions)][:limit]
 
     def list_history(self, case_id: str) -> list[HistoryRecord]:
         # 쌓인 순서가 곧 시간 순서다.

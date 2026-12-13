@@ -46,6 +46,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from app.services.repo import (
+    DELETION_COUNT_KEYS,
+    DeletionRecord,
     DEFAULT_LIST_LIMIT,
     AnnotationRecord,
     CaseRecord,
@@ -232,6 +234,20 @@ def _role_change(d: dict) -> RoleChangeRecord:
     )
 
 
+def _deletion(d: dict) -> DeletionRecord:
+    return DeletionRecord(
+        deletion_id=d["deletion_id"],
+        case_id=d["case_id"],
+        exam_type=d["exam_type"],
+        status=d["status"],
+        registrant_uid=d["registrant_uid"],
+        reason=d["reason"],
+        counts={str(k): int(v) for k, v in (d.get("counts") or {}).items()},
+        actor_uid=d["actor_uid"],
+        created_at=_dt(d["created_at"]),
+    )
+
+
 def _history_doc(case_id, event, from_status, to_status, actor_uid, reason, now, verdict=None) -> dict:
     return {
         "case_id": case_id,
@@ -258,7 +274,9 @@ class FirestoreRepo:
     SCAN_LIMIT = 2000
     COLLECTIONS = (
         "users", "cases", "images", "annotations", "measurements", "runs", "notes", "history", "role_history",
+        "deletions",
     )
+    BATCH_SIZE = 400  # Firestore batch 한 번에 500건까지. 여유를 둔다.
 
     def __init__(self, client: Any, *, prefix: str = "", sdk: Any = None):
         self._db = client
@@ -307,6 +325,17 @@ class FirestoreRepo:
 
     def _scan(self, query) -> list[dict]:
         return [snap.to_dict() for snap in query.limit(self.SCAN_LIMIT).stream()]
+
+    def _refs(self, query) -> list:
+        """조건에 맞는 문서의 참조(지우기용). 문서 ID가 자동 ID인 history도 이렇게 찾는다."""
+        return [snap.reference for snap in query.limit(self.SCAN_LIMIT).stream()]
+
+    def _delete_refs(self, refs: list) -> None:
+        for start in range(0, len(refs), self.BATCH_SIZE):
+            batch = self._db.batch()
+            for ref in refs[start:start + self.BATCH_SIZE]:
+                batch.delete(ref)
+            batch.commit()
 
     @staticmethod
     def _by_created(records: list, *, newest_first: bool) -> list:
@@ -775,6 +804,60 @@ class FirestoreRepo:
         return self._by_created(notes, newest_first=False)
 
     # ------------------------------------------------------------ history
+
+    # ------------------------------------------------------------ 케이스 삭제
+
+    def delete_case(self, case_id: str) -> dict[str, int]:
+        self._need("cases", case_id, "case_id")
+        image_ids = [d["image_id"] for d in self._scan(self._where("images", case_id=case_id))]
+        refs: dict[str, list] = {key: [] for key in DELETION_COUNT_KEYS}
+        for image_id in image_ids:
+            for name in ("annotations", "measurements", "runs"):
+                refs[name] += self._refs(self._where(name, image_id=image_id))
+        refs["images"] = self._refs(self._where("images", case_id=case_id))
+        refs["notes"] = self._refs(self._where("notes", case_id=case_id))
+        refs["history"] = self._refs(self._where("history", case_id=case_id))
+        # 딸린 문서를 먼저 지우고 케이스를 마지막에 지운다(중간에 실패하면 케이스가 남아 다시 지울 수 있다).
+        self._delete_refs([ref for key in DELETION_COUNT_KEYS for ref in refs[key]])
+        self._doc("cases", case_id).delete()
+        return {key: len(refs[key]) for key in DELETION_COUNT_KEYS}
+
+    def add_deletion(
+        self,
+        *,
+        case_id: str,
+        exam_type: str,
+        status: str,
+        registrant_uid: str,
+        reason: str,
+        counts: dict[str, int],
+        actor_uid: str,
+    ) -> DeletionRecord:
+        require_text(case_id, "case_id")
+        require_text(exam_type, "exam_type")
+        require_status(status, "status")
+        require_text(registrant_uid, "registrant_uid")
+        require_text(reason, "reason")
+        require_text(actor_uid, "actor_uid")
+        ref = self._col("deletions").document()
+        data = {
+            "deletion_id": ref.id,
+            "case_id": case_id,
+            "exam_type": exam_type,
+            "status": status,
+            "registrant_uid": registrant_uid,
+            "reason": reason,
+            "counts": {str(k): int(v) for k, v in counts.items()},
+            "actor_uid": actor_uid,
+            "created_at": utcnow(),
+        }
+        ref.set(data)
+        return _deletion(data)
+
+    def list_deletions(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[DeletionRecord]:
+        require_limit(limit)
+        query = self._col("deletions").order_by("created_at", direction=_DESC).limit(limit)
+        return [_deletion(snap.to_dict()) for snap in query.stream()]
 
     def list_history(self, case_id: str) -> list[HistoryRecord]:
         if not _queryable_id(case_id):

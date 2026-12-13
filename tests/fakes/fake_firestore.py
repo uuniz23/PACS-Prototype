@@ -210,10 +210,16 @@ class _Writes:
         _check_storable(changes)
         self._ops.append(("update", ref, dict(changes)))
 
+    def delete(self, ref: FakeDocumentReference) -> None:
+        self._ops.append(("delete", ref, None))
+
     def _apply(self) -> None:
         ops, self._ops = self._ops, []
         for kind, ref, data in ops:
-            getattr(ref, kind)(data)
+            if kind == "delete":
+                ref.delete()
+            else:
+                getattr(ref, kind)(data)
 
 
 class FakeBatch(_Writes):

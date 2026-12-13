@@ -115,9 +115,9 @@ max_total_gb = 1            # 저장 루트 전체 용량 상한(GB). 중간 크
 |---|---|
 | 모델 | TorchXRayVision DenseNet121, 가중치 `densenet121-res224-rsna` (RSNA Pneumonia Challenge) |
 | 출처·라이선스 | https://github.com/mlmed/torchxrayvision · Apache-2.0 |
-| 사용하는 출력 | `Pneumonia` 점수(0~1) → 의심(≥0.5) / 보류 / 정상(<0.3) |
-| 성능 (RSNA 99장) | 정확도 0.707, 정밀도 0.694, 재현율 0.935(보류 제외) / 검출률 0.878(보류 포함), 특이도 0.587 → `reports/ai_eval/` |
-| 임계값 0.5 / 0.3을 둔 이유 | AI는 보조 정보이고 최종 판정은 검토자가 하므로 양성을 놓치지 않는 쪽을 택함. 의심 기준을 0.8로 올리면 정밀도 0.964지만 보류가 41%로 늘어남 |
+| 사용하는 출력 | `Pneumonia` 점수(0~1) → 의심(≥0.55) / 보류 / 정상(<0.25). 기준은 고정값이며 화면에서 바꾸지 않음 |
+| 성능 (RSNA 951장) | 양성 451장 중 정상으로 놓친 것 12장(2.7%), 검출률 0.900(보류 포함), 음성 중 의심 0.294, 보류 0.169, 정밀도 0.734 → `reports/ai_eval/large/` (처음 99장 평가는 `reports/ai_eval/`) |
+| 임계값 0.55 / 0.25를 둔 이유 | AI는 보조 정보다. 양성을 "정상"으로 놓치는 것을 가장 피하고(정상 기준 0.3→0.25: 16장→12장), 헛경보는 의심 기준으로 줄임(0.5→0.55: 음성 중 의심 41%→29%). 대신 보류가 6%→17%로 늘어 검토자가 본다. 비교 표: `reports/ai_eval/large/threshold_choice.md` |
 | 코드 | 모델 호출 `app/ai/classifier.py`, 판정·지표 `app/core/classification.py`, 평가 `scripts/evaluate_ai.py`, 화면 추론·기록 `app/services/ai_inference.py` |
 
 AI 패키지가 없어도 앱의 다른 기능과 테스트는 그대로 동작합니다(실제 모델 테스트만 건너뜀).

@@ -219,6 +219,25 @@ class HistoryRecord:
     verdict: str | None = None  # 이 변경에서 정한 판정(완료할 때만). 이전 기록은 None으로 읽는다.
 
 
+# 케이스를 지울 때 함께 지우는 문서 종류(지운 수를 이 이름으로 센다)
+DELETION_COUNT_KEYS = ("images", "annotations", "measurements", "runs", "notes", "history")
+
+
+@dataclass(frozen=True)
+class DeletionRecord:
+    """케이스 삭제 기록 한 줄(누가 언제 어떤 케이스를 왜 지웠나). 케이스가 사라져도 이 기록은 남는다."""
+
+    deletion_id: str
+    case_id: str
+    exam_type: str
+    status: str  # 지울 때의 상태
+    registrant_uid: str
+    reason: str
+    counts: dict[str, int]  # 함께 지운 문서 수(DELETION_COUNT_KEYS)와 지운 파일 수("files")
+    actor_uid: str  # 지운 사람
+    created_at: datetime
+
+
 @dataclass(frozen=True)
 class RoleChangeRecord:
     """역할 변경 기록 한 줄(누가 언제 누구의 역할을 무엇에서 무엇으로 바꿨나)."""
@@ -676,7 +695,36 @@ class Repo(Protocol):
 
     # ---- history
 
+    # ---- 케이스 삭제 (관리자 전용 기능. 권한 검사는 서비스가 한다)
+
+    def delete_case(self, case_id: str) -> dict[str, int]:
+        """케이스와 딸린 문서(영상, 박스, 측정, 실행 기록, 메모·리포트, 상태 이력)를 모두 지운다.
+
+        - 지운 문서 수를 종류별로 돌려준다(키: `DELETION_COUNT_KEYS`).
+        - 케이스가 없으면 `NotFoundError`. 영상 파일은 지우지 않는다(파일은 서비스가 지운다).
+        - 다른 케이스의 문서와 삭제 기록(`deletions`)은 건드리지 않는다.
+        """
+        ...
+
+    def add_deletion(
+        self,
+        *,
+        case_id: str,
+        exam_type: str,
+        status: str,
+        registrant_uid: str,
+        reason: str,
+        counts: dict[str, int],
+        actor_uid: str,
+    ) -> DeletionRecord:
+        """케이스 삭제 기록을 남긴다."""
+        ...
+
+    def list_deletions(self, *, limit: int = DEFAULT_LIST_LIMIT) -> list[DeletionRecord]:
+        """삭제 기록. 최신이 먼저."""
+        ...
+
     def list_history(self, case_id: str) -> list[HistoryRecord]:
-        """created_at 오름차순. 기록은 추가만 되고 고치거나 지우는 메서드는 없다."""
+        """created_at 오름차순. 기록은 추가만 되고 고치는 메서드는 없다(케이스를 통째로 지울 때만 함께 지워진다)."""
         ...
 

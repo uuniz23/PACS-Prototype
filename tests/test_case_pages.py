@@ -201,3 +201,79 @@ def test_관리자가_아니면_전체_사용자_목록을_읽지_않는다(monk
     monkeypatch.setattr(repo, "list_users", lambda **kw: calls.append(1) or original(**kw))
     open_menu(login_as(repo, tmp_path, "uploader"), "케이스 목록")
     assert calls == []
+
+
+# ---------------------------------------------------------------- 관리자: 케이스 삭제
+
+
+def _by_label(elements, label):
+    return [e for e in elements if e.label == label]
+
+
+def _cells(df) -> set[str]:
+    """표의 모든 칸 값(문자열). 출력 문자열은 길면 줄여서 보여 주므로 값을 직접 본다."""
+    return {str(v) for v in df.value.astype(str).to_numpy().ravel()}
+
+
+def _delete_form(at):
+    return (
+        _by_label(at.selectbox, "지울 케이스")[0],
+        _by_label(at.text_input, "확인을 위해 지울 케이스 ID를 그대로 입력하세요")[0],
+        _by_label(at.text_input, "삭제 사유")[0],
+    )
+
+
+@pytest.mark.parametrize("role", ["reviewer", "uploader"])
+def test_관리자가_아니면_케이스_삭제_영역이_보이지_않는다(repo, tmp_path, role):
+    c = repo.create_case(exam_type="chest_xray_pa", registrant_uid=UID)
+    repo.change_status(c.case_id, to_status=STATUS_ASSIGNED, actor_uid="adm", event="assign", assignee_uid=UID)
+    at = login_as(repo, tmp_path, role)  # 내가 등록했거나 담당인 케이스가 목록에 보이는 상태
+    assert any(c.case_id in _cells(df) for df in at.dataframe)
+    assert not [e for e in at.expander if "케이스 삭제" in e.label]
+    assert not main_buttons(at, "케이스 삭제")
+
+
+def test_관리자는_확인_ID와_사유를_넣어야_케이스를_지운다(repo, tmp_path):
+    keep = repo.create_case(exam_type="chest_xray_pa", registrant_uid=UID)
+    gone = repo.create_case(exam_type="chest_xray_pa", registrant_uid=UID)
+    at = login_as(repo, tmp_path, "admin")
+    assert [e for e in at.expander if "케이스 삭제" in e.label]
+
+    target, confirm, reason = _delete_form(at)
+    target.set_value(gone.case_id)
+    confirm.input("wrong-id")
+    reason.input("테스트 정리")
+    main_buttons(at, "케이스 삭제")[0].click().run()
+    assert any("정확히 입력" in e.value for e in at.error)
+    assert repo.get_case(gone.case_id) is not None
+
+    target, confirm, reason = _delete_form(at)
+    target.set_value(gone.case_id)
+    confirm.input(gone.case_id)
+    reason.input("테스트 정리")
+    main_buttons(at, "케이스 삭제")[0].click().run()
+    assert not at.exception
+    assert repo.get_case(gone.case_id) is None and repo.get_case(keep.case_id) is not None
+    assert any(f"케이스 {gone.case_id}" in s.value and "삭제했습니다" in s.value for s in at.success)
+    # 목록에서 사라지고, 삭제 기록 표에 남는다
+    case_table, log_table = (_cells(df) for df in at.dataframe)
+    assert gone.case_id not in case_table and keep.case_id in case_table
+    assert {gone.case_id, "테스트 정리", EMAIL} <= log_table
+
+
+def test_케이스를_고르지_않고_지우면_이유를_보여준다(repo, tmp_path):
+    repo.create_case(exam_type="chest_xray_pa", registrant_uid=UID)
+    at = login_as(repo, tmp_path, "admin")
+    main_buttons(at, "케이스 삭제")[0].click().run()
+    assert any("지울 케이스를 골라" in e.value for e in at.error)
+    assert len(repo.list_cases()) == 1
+
+
+def test_케이스가_하나도_없어도_관리자는_삭제_기록을_본다(repo, tmp_path):
+    repo.add_deletion(
+        case_id="old-case", exam_type="chest_xray_pa", status="received", registrant_uid=UID,
+        reason="예전 테스트", counts={"images": 1}, actor_uid=UID,
+    )
+    at = login_as(repo, tmp_path, "admin")
+    assert any({"old-case", "예전 테스트"} <= _cells(df) for df in at.dataframe)
+    assert not main_buttons(at, "케이스 삭제")  # 지울 케이스가 없으면 폼은 없다
