@@ -1,4 +1,10 @@
-"""상세·뷰어 화면: 영상 보기(windowing, 확대·축소) → 측정·ROI(영상 클릭) → 박스 편집 → 처리 실행 → 이력 다시 보기.
+"""상세·뷰어 화면: PACS식 뷰어. 도구 막대(측정 모드, 밝기·대비, 확대, 보기 필터) → 영상 창 → 상태 줄,
+오른쪽에 영상 정보·AI 참고 의견·측정·정답 박스 카드, 아래에 박스 편집·처리 이력 탭.
+
+- 영상 창 네 모서리에 PACS처럼 정보 글자(케이스, 모달리티·촬영 방향, W/L, 필터, 확대, 크기, 간격, AI)를 쓴다.
+  OpenCV 글꼴이 한글을 못 그려 영어로 쓴다. 환자 ID는 보이지 않는다.
+- 보기 필터: 원본 / 선명하게(CLAHE) / 잡음 줄이기(Median) / 윤곽 나누기(Otsu). 고르면 처리를 실행해(같은 조건이면
+  기존 결과) 결과를 영상 창에 보여 주고 처리 이력에 남긴다. 파라미터와 "원본과 나란히 비교"는 "세부 설정"에 접어 둔다.
 
 - 케이스는 `st.session_state["selected_case_id"]`(케이스 목록에서 고른 것)를 쓴다.
 - 박스는 데이터의 정답 표시이며 AI 결과가 아니다. AI 추론 결과(모델의 추정)는 오른쪽의 별도 영역에 나온다.
@@ -47,6 +53,7 @@ from app.core.viewer import (
     MeasureOverlay,
     ViewWindow,
     click_to_original,
+    draw_corner_text,
     measure_click,
     render_view,
     roi_from_rect,
@@ -71,7 +78,7 @@ from app.services.annotations import (
     list_image_annotations,
     update_box,
 )
-from app.services.cases import CaseError, get_visible_case
+from app.services.cases import CaseError, exam_label, get_visible_case, status_label
 from app.services.firebase_client import get_repo_or_stop
 from app.services.images import ImageError, list_case_images, load_stored_image
 from app.services.measurements import (
@@ -94,7 +101,15 @@ from app.services.processing import (
     run_actor_emails,
     run_processing,
 )
-from app.services.repo import RUN_KIND_AI, RUN_KIND_IMAGE
+from app.services.repo import (
+    RUN_KIND_AI,
+    RUN_KIND_IMAGE,
+    STATUS_ASSIGNED,
+    STATUS_COMPLETED,
+    STATUS_IN_REVIEW,
+    STATUS_NEEDS_REVISION,
+    STATUS_RECEIVED,
+)
 
 try:  # 클릭 측정 부품. 아직 설치하지 않은 PC에서도 화면은 열리고, 좌표 입력으로 측정할 수 있다.
     from streamlit_image_coordinates import streamlit_image_coordinates as _click_image
@@ -103,6 +118,16 @@ except ImportError:  # pragma: no cover - 설치 여부에 따라 다르다
 
 SELECTED_CASE_KEY = "selected_case_id"
 TOOL_LABELS = {KIND_DISTANCE: "거리", KIND_AREA: "넓이·ROI"}
+
+# 보기 필터: 원본 / 처리 알고리즘. 고르면 처리를 실행해(같은 조건이면 기존 결과) 영상 창에 결과를 보여 주고 이력에 남는다.
+ORIGINAL = "original"
+FILTERS = [ORIGINAL, CLAHE, MEDIAN, OTSU]
+FILTER_LABELS = {ORIGINAL: "원본", CLAHE: "선명하게 · CLAHE", MEDIAN: "잡음 줄이기 · Median", OTSU: "윤곽 나누기 · Otsu"}
+FILTER_CORNER = {ORIGINAL: "None", CLAHE: "CLAHE", MEDIAN: "Median", OTSU: "Otsu"}
+_STATUS_COLORS = {
+    STATUS_RECEIVED: "blue", STATUS_ASSIGNED: "violet", STATUS_IN_REVIEW: "orange",
+    STATUS_NEEDS_REVISION: "red", STATUS_COMPLETED: "green",
+}
 _CACHE_SECONDS = 600
 
 
@@ -140,15 +165,14 @@ def _load_model():
 
 
 def render_viewer_page() -> None:
-    st.title("상세·뷰어", anchor=False)
-    st.caption("영상을 보고, 박스를 고치고, 처리를 실행해 결과를 원본과 비교합니다.")
-
     actor = get_actor()
     if actor is None:
+        st.title("상세·뷰어", anchor=False)
         st.warning("로그인 정보가 없습니다.")
         return
     case_id = st.session_state.get(SELECTED_CASE_KEY)
     if not case_id:
+        st.title("상세·뷰어", anchor=False)
         st.info("케이스를 먼저 골라 주세요. 케이스 목록에서 행을 선택하면 이곳으로 이동합니다.")
         return
 
@@ -158,17 +182,16 @@ def render_viewer_page() -> None:
         case = get_visible_case(repo, actor, case_id)
         images = list_case_images(repo, actor, case_id)
     except (PermissionDenied, CaseError, ImageError) as err:
+        st.title("상세·뷰어", anchor=False)
         st.error(err.message)
         return
 
-    st.subheader(f"케이스 {case.case_id}")
-    if not images:
+    image_id = _render_header(repo, case, images)
+    if image_id is None:
         st.info("이 케이스에는 아직 영상이 없습니다.")
         return
-
-    labels = {img.image_id: f"{n}번째 영상 ({img.image_id[:8]})" for n, img in enumerate(images, 1)}
-    image_id = _pick_image(case.case_id, labels) if len(images) > 1 else images[0].image_id
     image = next(i for i in images if i.image_id == image_id)
+    image_no = next(n for n, i in enumerate(images, 1) if i.image_id == image_id)
 
     try:
         dicom, sha_ok = _cached_original(image.image_id, image.sha256, repo, storage, actor)
@@ -177,25 +200,6 @@ def render_viewer_page() -> None:
         return
     if not sha_ok:
         st.warning("원본 파일의 sha256이 저장된 값과 다릅니다. 업로드 후 파일이 바뀌었을 수 있습니다.")
-
-    # ---- windowing, 확대·축소 (영상 ID를 위젯 키에 넣어 영상이 바뀌면 처음 값으로 돌아간다)
-    d_level, d_width = default_window(dicom)
-    lo, hi = float(dicom.pixels.min()), float(dicom.pixels.max())
-    span = max(hi - lo, 1.0)
-    wmax = max(span * 2, d_width * 2, 2.0)
-    step = 1.0 if span > 20 else span / 255
-    c1, c2, c3 = st.columns(3)
-    level = c1.slider("중심값 (밝기)", lo - span, hi + span, float(d_level), step=step, key=f"level-{image.image_id}")
-    width = c2.slider("폭 (대비)", step, wmax, float(d_width), step=step, key=f"width-{image.image_id}")
-    zoom = c3.slider("확대·축소", MIN_ZOOM, MAX_ZOOM, 1.0, step=0.25, key=f"zoom-{image.image_id}")
-    st.caption(f"DICOM 기본값: 중심 {d_level:g}, 폭 {d_width:g} · 영상 크기 {dicom.meta.columns}×{dicom.meta.rows}px")
-    window = _view_controls(image, dicom, zoom)
-
-    try:
-        gray = _cached_window(image.image_id, image.sha256, level, width, dicom)
-    except WindowingError as err:
-        st.error(str(err))
-        return
 
     try:
         annotations = list_image_annotations(repo, actor, image.image_id)
@@ -209,38 +213,81 @@ def render_viewer_page() -> None:
         return
     boxes = [Box(a.x, a.y, a.width, a.height) for a in annotations]
 
-    left, right = st.columns([2, 1])  # 오른쪽(AI·박스·측정) 칸이 너무 좁으면 글자가 한두 자씩 줄바꿈된다
-    with right:
-        _render_ai(repo, storage, actor, case, image)
-        st.markdown("#### 박스 (정답 표시)")
-        st.caption("데이터에 붙은 정답 박스입니다. AI가 찾은 결과가 아닙니다.")
-        if annotations:
-            st.dataframe(
-                [{"x": a.x, "y": a.y, "width": a.width, "height": a.height, "label": a.label} for a in annotations],
-                hide_index=True,
-                use_container_width=True,
-            )
-        else:
-            st.caption("이 영상에는 박스가 없습니다.")
-        _render_measure_list(repo, actor, case, image, measurements)
+    left, right = st.columns([5, 2], gap="medium")  # 오른쪽 카드가 너무 좁으면 글자가 한두 자씩 줄바꿈된다
+    with right:  # AI 버튼을 누른 결과가 영상 모서리 글자에도 바로 나오도록 오른쪽을 먼저 그린다
+        _render_image_info(case, image, dicom)
+        with st.container(border=True, key="card-ai"):
+            _render_ai(repo, storage, actor, case, image)
+        with st.container(border=True, key="card-measure"):
+            _render_measure_list(repo, actor, case, image, measurements)
+        with st.container(border=True, key="card-boxes"):
+            _render_box_summary(annotations)
 
     with left:
-        st.markdown("#### 원본 영상")
-        # 놓이는 순서: 도구 줄 → 영상 → 범례·ROI 통계 → 좌표 직접 입력. 채우는 순서는 도구 → 영상이다.
-        bar, image_slot, stats_slot, inputs_slot = st.container(), st.container(), st.container(), st.container()
-        tool = _render_measure_tool(repo, storage, actor, case, image, dicom, bar, stats_slot, inputs_slot)
-        with image_slot:
-            _show_main(gray, window, boxes, [_to_overlay(m) for m in measurements] + tool.previews, image, dicom, tool)
-            st.caption("노란 박스: 정답 표시 · 분홍색: 저장된 측정 · 초록색: 지금 찍는 측정(저장 전)")
-    roi = tool.roi
+        if dicom.meta.pixel_spacing is None:
+            st.warning(NO_SPACING_NOTICE)
+        with st.container(key="viewer-toolbar"):
+            row1 = st.container(horizontal=True, vertical_alignment="bottom", key="viewer-tools")
+            row2 = st.container(horizontal=True, vertical_alignment="bottom", key="viewer-filters")
+        with row1:
+            mode_slot = st.container(width="content")
+            view_slot = st.container(horizontal=True, width="content", vertical_alignment="bottom")
+            action_slot = st.container(horizontal=True, width="content", vertical_alignment="bottom")
+        stage = st.container(key="viewer-stage")
+        status = st.container(key="viewer-status")
+        inputs_slot = st.container()
 
-    tab_box, tab_run, tab_hist = st.tabs(["박스 편집", "영상 처리", "이력"])
+        with view_slot:
+            level, width, zoom, window = _view_popovers(image, dicom)
+        try:
+            gray = _cached_window(image.image_id, image.sha256, level, width, dicom)
+        except WindowingError as err:
+            st.error(str(err))
+            return
+
+        tool = _render_measure_tool(repo, storage, actor, case, image, dicom, mode_slot, action_slot, status, inputs_slot)
+        with row2:
+            view = _render_filter(repo, storage, actor, case, image, level, width, tool.roi, status)
+
+        overlays = [_to_overlay(m) for m in measurements] + tool.previews
+        corners = _corner_lines(repo, actor, case, image, image_no, len(images), dicom, level, width, zoom, view)
+        with stage:
+            if view.compare and view.result is not None:
+                _compare(gray, view.result, window, boxes, view.run)
+            else:
+                shown = view.result if view.result is not None else gray
+                _show_main(shown, window, boxes, overlays, image, dicom, tool, corners)
+        st.caption("노란 박스: 정답 표시 · 분홍색: 저장된 측정 · 초록색: 지금 찍는 측정(저장 전)")
+
+    tab_box, tab_hist = st.tabs(["박스 편집", "처리 이력"])
     with tab_box:
         _render_box_editor(repo, storage, actor, case, image, annotations, dicom)
-    with tab_run:
-        _render_processing(repo, storage, actor, case, image, dicom, gray, level, width, window, boxes, roi)
     with tab_hist:
         _render_history(repo, storage, actor, image, window)
+
+
+def _render_header(repo, case, images) -> str | None:
+    """케이스 제목·상태·검사 정보, 오른쪽에 영상 선택. 고른 영상 ID(영상이 없으면 None)를 돌려준다."""
+    st.caption("케이스 목록 › 상세·뷰어")
+    head, pick = st.columns([3, 1], vertical_alignment="bottom")
+    color = _STATUS_COLORS.get(case.status, "gray")
+    head.markdown(
+        f"<h1 class='pacs-viewer-title'>케이스 <code>{case.case_id[:8]}…{case.case_id[-6:]}</code></h1>",
+        unsafe_allow_html=True,
+    )
+    user = repo.get_user(case.assignee_uid) if case.assignee_uid else None
+    assignee = user.email if user else "미배정"
+    head.markdown(
+        f":{color}-badge[{status_label(case.status)}] &nbsp; {exam_label(case.exam_type)} · 담당 {assignee.replace('@', chr(0x2060) + '@')}"
+        f" · 등록 {case.created_at.astimezone(KST).strftime('%Y-%m-%d')}"
+    )
+    if not images:
+        return None
+    if len(images) == 1:
+        return images[0].image_id
+    labels = {img.image_id: f"{n}번째 영상 ({img.image_id[:8]})" for n, img in enumerate(images, 1)}
+    with pick:
+        return _pick_image(case.case_id, labels)
 
 
 def _pick_image(case_id: str, labels: dict[str, str]) -> str:
@@ -281,18 +328,191 @@ def _show(
     st.image(rgb, width=rgb.shape[1])
 
 
-def _show_main(gray, window: ViewWindow, boxes, overlays, image, dicom, tool) -> None:
-    """메인 영상. 측정할 수 있는 사용자에게는 클릭을 받는 부품으로 그리고, 그린 크기·보이는 영역을 기록해
-    다음 클릭을 원본 좌표로 바꿀 때 쓴다(클릭은 이번에 그린 영상 위에서 일어난다)."""
-    rgb = render_view(gray, window, boxes, measures=overlays)
+def _show_main(gray, window: ViewWindow, boxes, overlays, image, dicom, tool, corners: dict[str, list[str]]) -> None:
+    """메인 영상. 네 모서리에 PACS식 정보 글자를 쓴다. 측정할 수 있는 사용자에게는 클릭을 받는 부품으로 그리고,
+    그린 크기·보이는 영역을 기록해 다음 클릭을 원본 좌표로 바꿀 때 쓴다(클릭은 이번에 그린 영상 위에서 일어난다)."""
+    rgb = draw_corner_text(render_view(gray, window, boxes, measures=overlays), corners)
     if tool.click_key is None or _click_image is None:
         st.image(rgb, width=rgb.shape[1])
         return
     st.session_state[_view_key(image.image_id)] = (window, rgb.shape[1], rgb.shape[0], dicom.meta.columns, dicom.meta.rows)
     _click_image(
-        rgb, key=tool.click_key, width="content", image_format="JPEG", jpeg_quality=90, cursor="crosshair",
+        rgb, key=tool.click_key, width="stretch", image_format="JPEG", jpeg_quality=90, cursor="crosshair",
         on_click=tool.on_click,
     )
+
+
+def _reset_view(image_id: str) -> None:
+    """밝기·대비, 확대, 보이는 위치를 처음 값으로(위젯이 그려지기 전에 실행되는 콜백)."""
+    for prefix in ("level", "width", "zoom", "panx", "pany"):
+        st.session_state.pop(f"{prefix}-{image_id}", None)
+
+
+def _view_popovers(image, dicom: DicomImage):
+    """도구 막대의 보기 조절: 밝기·대비(windowing), 확대·보이는 위치, 초기화. (level, width, zoom, window)."""
+    iid = image.image_id
+    d_level, d_width = default_window(dicom)
+    lo, hi = float(dicom.pixels.min()), float(dicom.pixels.max())
+    span = max(hi - lo, 1.0)
+    wmax = max(span * 2, d_width * 2, 2.0)
+    step = 1.0 if span > 20 else span / 255
+    shown_l = st.session_state.get(f"level-{iid}", float(d_level))
+    shown_w = st.session_state.get(f"width-{iid}", float(d_width))
+    with st.popover(f"밝기·대비  W {shown_w:g} · L {shown_l:g}"):
+        level = st.slider("중심값 (밝기)", lo - span, hi + span, float(d_level), step=step, key=f"level-{iid}")
+        width = st.slider("폭 (대비)", step, wmax, float(d_width), step=step, key=f"width-{iid}")
+        st.caption(f"DICOM 기본값: 중심 {d_level:g}, 폭 {d_width:g} · 영상 크기 {dicom.meta.columns}×{dicom.meta.rows}px")
+    with st.popover(f"확대 {st.session_state.get(f'zoom-{iid}', 1.0):.2f}×"):
+        zoom = st.slider("확대·축소", MIN_ZOOM, MAX_ZOOM, 1.0, step=0.25, key=f"zoom-{iid}")
+        window = _view_controls(image, dicom, zoom)
+    st.button("초기화", key=f"vreset-{iid}", on_click=_reset_view, args=(iid,), help="밝기·대비와 확대를 처음 값으로 되돌립니다.")
+    return level, width, zoom, window
+
+
+class _View:
+    """보기 필터 결과: 영상 창에 보일 결과 영상(원본이면 None), 그 실행 기록, 나란히 비교 여부."""
+
+    def __init__(self, result=None, run=None, compare: bool = False):
+        self.result = result
+        self.run = run
+        self.compare = compare
+
+
+def _mark_filter(image_id: str) -> None:
+    """필터나 세부 설정을 바꾸면 다음 화면에서 한 번 실행한다(같은 조건이면 기존 결과를 쓴다)."""
+    st.session_state[f"vpending-{image_id}"] = True
+
+
+def _render_filter(repo, storage, actor, case, image, level, width, roi, status) -> _View:
+    """도구 막대 둘째 줄: 보기 필터(원본/선명하게/잡음 줄이기/윤곽 나누기)와 세부 설정.
+
+    필터를 고르면 그때의 밝기·대비로 처리를 실행해 결과를 영상 창에 보여 주고 처리 이력에 남긴다.
+    밝기·대비를 움직일 때마다 다시 실행하지는 않는다(이력이 쌓이지 않게). 다시 적용은 상태 줄의 버튼으로 한다.
+    """
+    iid = image.image_id
+    allowed = can(actor, RUN_EXECUTE, case)
+    choice = st.radio(
+        "보기 필터", FILTERS, format_func=FILTER_LABELS.get, horizontal=True, key=f"vfilter-{iid}",
+        disabled=not allowed, on_change=_mark_filter, args=(iid,),
+    )
+    with st.popover("세부 설정", disabled=not allowed):
+        st.caption("기본값으로도 충분합니다. 바꾸면 새 실행으로 기록됩니다.")
+        kernel = st.number_input(
+            "잡음 줄이기 · 커널 크기 (3 이상의 홀수)", min_value=3, value=3, step=2, key="p-k", on_change=_mark_filter, args=(iid,)
+        )
+        clip = st.number_input(
+            "선명하게 · 대비 제한 (clip_limit)", min_value=0.1, value=2.0, step=0.5, key="p-c", on_change=_mark_filter, args=(iid,)
+        )
+        tiles = st.number_input(
+            "선명하게 · 칸 수 (tile_grid_size)", min_value=1, value=8, step=1, key="p-t", on_change=_mark_filter, args=(iid,)
+        )
+        use_roi = st.checkbox(
+            "넓이·ROI 사각형을 함께 기록 (결과 영상의 ROI 통계를 특징값에 넣기)", value=True, key=f"useroi-{iid}",
+            disabled=roi is None, on_change=_mark_filter, args=(iid,),
+        )
+        compare = st.checkbox("원본과 나란히 비교해서 보기", key=f"vcompare-{iid}")
+        st.caption(f"현재 밝기·대비(중심 {level:g}, 폭 {width:g})를 적용한 8비트 영상에 처리하며, 이 값도 기록됩니다.")
+
+    run_key, pending_key = f"vrun-{iid}", f"vpending-{iid}"
+    if not allowed:
+        with status:
+            st.caption("보기 필터는 관리자와 담당 검토자만 쓸 수 있습니다. 이전 결과는 처리 이력 탭에서 볼 수 있습니다.")
+    if choice == ORIGINAL or not allowed:
+        st.session_state.pop(run_key, None)
+        st.session_state.pop(pending_key, None)
+        return _View()
+
+    if st.session_state.pop(pending_key, False) or run_key not in st.session_state:
+        params = {MEDIAN: {"kernel_size": int(kernel)}, CLAHE: {"clip_limit": float(clip), "tile_grid_size": int(tiles)}}.get(choice, {})
+        region = (roi["x"], roi["y"], roi["width"], roi["height"]) if use_roi and roi else None
+        try:
+            with st.spinner("필터를 적용하는 중입니다..."):
+                outcome = run_processing(
+                    repo, storage, actor, image_id=iid, algorithm=choice, params=params, level=level, width=width, roi=region,
+                )
+        except (ProcessingError, PermissionDenied) as err:
+            st.session_state.pop(run_key, None)
+            with status:
+                st.error(err.message)
+            return _View()
+        st.session_state[run_key] = outcome.run.run_id
+        st.toast("같은 조건의 기존 결과를 불러왔습니다." if outcome.reused else "필터를 적용하고 처리 이력에 저장했습니다.")
+
+    try:
+        run, result = load_run_result(repo, storage, actor, st.session_state[run_key])
+    except (ProcessingError, PermissionDenied) as err:
+        st.session_state.pop(run_key, None)
+        with status:
+            st.error(err.message)
+        return _View()
+    used = run.params.get("window") or {}
+    with status:
+        if used and (used.get("level"), used.get("width")) != (level, width):
+            st.caption(
+                f"필터 결과는 적용할 때의 밝기·대비(중심 {used['level']:g}, 폭 {used['width']:g}) 기준입니다. "
+                "지금 값으로 보려면 다시 적용하세요."
+            )
+            st.button("지금 밝기·대비로 다시 적용", key=f"vreapply-{iid}", on_click=_mark_filter, args=(iid,))
+        else:
+            st.caption(f"보기 필터: {FILTER_LABELS[choice]} · 처리 이력에 기록되었습니다.")
+        if compare:
+            st.caption("비교 보기에서는 영상을 클릭해 측정할 수 없습니다. 측정하려면 비교 보기를 끄세요.")
+    return _View(result, run, compare)
+
+
+def _corner_lines(repo, actor, case, image, n: int, total: int, dicom, level, width, zoom, view: _View) -> dict:
+    """영상 네 모서리 글자(영어, ASCII). 환자 ID는 화면에 보이지 않는다(DicomMeta.patient_id 규칙)."""
+    m = dicom.meta
+    exam = " ".join(x for x in (m.modality, m.body_part, m.view_position) if x) or "-"
+    spacing = m.pixel_spacing
+    ai = ""
+    try:
+        run = latest_ai_run(repo, actor, image.image_id)
+    except (AIInferenceError, PermissionDenied):
+        run = None
+    if run is not None:
+        v = describe_ai_run(run)
+        ai = f"AI: {v.judgment or '-'}" + ("" if v.score is None else f" {v.score:.2f}")
+    flt = FILTER_CORNER.get(view.run.algorithm, view.run.algorithm) if view.run is not None else FILTER_CORNER[ORIGINAL]
+    return {
+        "tl": [f"Case {case.case_id[:8]}", exam, f"Image {n} / {total}"],
+        "tr": [f"W {width:g}  L {level:g}", f"Filter: {flt}"],
+        "bl": [f"Zoom {zoom:.2f}x", f"{m.columns} x {m.rows} px"],
+        "br": [f"Spacing {spacing[1]:.3f} mm" if spacing else "Spacing: none (px)", ai],
+    }
+
+
+def _render_image_info(case, image, dicom) -> None:
+    """오른쪽 맨 위 카드: DICOM에서 읽은 영상 정보. 검사 구분과 DICOM 촬영 방향이 다르면 알려 준다."""
+    m = dicom.meta
+    spacing = m.pixel_spacing
+    rows = [
+        ("모달리티", f"{m.modality or '-'} · {m.body_part or '-'}"),
+        ("촬영 방향", m.view_position or "-"),
+        ("영상 크기", f"{m.columns} × {m.rows} px"),
+        ("PixelSpacing", "없음 (픽셀 단위로 측정)" if spacing is None else f"{spacing[0]:g} × {spacing[1]:g} mm"),
+        ("영상 ID", image.image_id[:12] + "…"),
+    ]
+    with st.container(border=True, key="card-info"):
+        st.markdown("##### 영상 정보")
+        st.markdown(
+            "".join(f"<div class='pacs-kv'><span>{k}</span><span>{v}</span></div>" for k, v in rows),
+            unsafe_allow_html=True,
+        )
+        expected = {"chest_xray_pa": "PA", "chest_xray_ap": "AP"}.get(case.exam_type)
+        if expected and m.view_position and m.view_position.upper() != expected:
+            st.caption(f"검사 구분({expected})과 DICOM 촬영 방향({m.view_position})이 다릅니다. 등록 정보를 확인해 주세요.")
+
+
+def _render_box_summary(annotations) -> None:
+    st.markdown(f"##### 정답 박스 {len(annotations) or ''}".rstrip())
+    st.caption("데이터에 붙은 정답 박스입니다. AI가 찾은 결과가 아닙니다. 고치기는 아래 '박스 편집' 탭에서 합니다.")
+    if annotations:
+        st.dataframe(
+            [{"x": a.x, "y": a.y, "width": a.width, "height": a.height, "label": a.label} for a in annotations],
+            hide_index=True,
+            width="stretch",
+        )
 
 
 # ---------------------------------------------------------------- 측정
@@ -371,7 +591,7 @@ def _spacing_text(m) -> str:
 
 def _render_measure_list(repo, actor, case, image, measurements) -> None:
     """영상 옆 측정 목록: 종류, 값, 작성자, 시간. 권한이 있으면 삭제할 수 있다."""
-    st.markdown("#### 측정")
+    st.markdown("##### 측정")
     if not measurements:
         st.caption("이 영상에는 측정이 없습니다.")
         return
@@ -406,27 +626,22 @@ def _render_measure_list(repo, actor, case, image, measurements) -> None:
         st.rerun()
 
 
-def _render_measure_tool(repo, storage, actor, case, image, dicom, bar, stats_slot, inputs_slot) -> _Tool:
+def _render_measure_tool(repo, storage, actor, case, image, dicom, mode_slot, action_slot, bar, inputs_slot) -> _Tool:
     """영상 위 측정 도구: 모드(거리 / 넓이·ROI) → 영상을 두 번 클릭 → 미리보기 → 저장.
 
-    bar(영상 위): 모드, 버튼, 안내. stats_slot(영상 아래): ROI 통계. inputs_slot: 좌표 직접 입력(접힘).
+    mode_slot·action_slot(도구 막대): 모드, 다시 찍기·저장 버튼. bar(영상 아래 상태 줄): 안내, 미리보기 값, ROI 통계.
+    inputs_slot: 좌표 직접 입력(접힘).
     """
     spacing = dicom.meta.pixel_spacing
-    with bar:
-        if spacing is None:
-            st.warning(NO_SPACING_NOTICE)
-        else:
-            st.caption(f"이 영상의 PixelSpacing: 행 {spacing[0]:g} mm × 열 {spacing[1]:g} mm (영상마다 다릅니다)")
     if not can(actor, ANNOTATION_EDIT, case):
         with bar:
             st.info("측정은 관리자와 담당 검토자만 추가·삭제할 수 있습니다. 저장된 측정은 영상과 목록에서 볼 수 있습니다.")
         return _Tool()
 
     cols, rows = dicom.meta.columns, dicom.meta.rows
-    with bar:
-        c_mode, c_reset, c_save = st.columns([3, 1, 1], vertical_alignment="bottom")
-    kind = c_mode.radio(
-        "측정 도구", [KIND_DISTANCE, KIND_AREA], format_func=TOOL_LABELS.get, horizontal=True,
+    c_reset, c_save = action_slot, action_slot
+    kind = mode_slot.radio(
+        "측정", [KIND_DISTANCE, KIND_AREA], format_func=TOOL_LABELS.get, horizontal=True,
         key=f"mkind-{image.image_id}",
     )
     k = f"{image.image_id}-{kind}"
@@ -452,6 +667,7 @@ def _render_measure_tool(repo, storage, actor, case, image, dicom, bar, stats_sl
     if first is not None:  # 첫 점만 찍은 상태: 점 하나를 보여 준다
         previews.append(MeasureOverlay(KIND_DISTANCE, {"x1": first[0], "y1": first[1], "x2": first[0], "y2": first[1]}, "", pending=True))
 
+    msg_slot, stats_slot = bar.container(), bar.container()  # 상태 줄: 안내·미리보기 → ROI 통계 순서
     coords = values if all(v is not None for v in values.values()) else None
     text = shown = ""
     roi = None
@@ -465,16 +681,16 @@ def _render_measure_tool(repo, storage, actor, case, image, dicom, bar, stats_sl
                 r = measure_area(box, spacing, cols, rows)
                 text = _overlay_text(kind, r.value, r.unit, r.width, r.height)
                 shown = format_measurement(kind, r.value, r.unit, r.width, r.height)
-                roi = _render_roi_stats(stats_slot, dicom, box)
+                roi = _render_roi_stats(stats_slot, inputs_slot, dicom, box)
         except (MeasureError, ValueError) as err:
-            with bar:
+            with msg_slot:
                 st.caption(f"미리보기 없음: {err}")
             coords = None
     if coords is not None:
         previews.append(MeasureOverlay(kind, coords, text, pending=True))
 
     clickable = _click_image is not None
-    with bar:
+    with msg_slot:
         if first is not None:
             st.caption(f"첫 점 ({first[0]:g}, {first[1]:g})을 찍었습니다. 두 번째 점을 클릭하세요.")
         elif coords is not None:
@@ -486,9 +702,9 @@ def _render_measure_tool(repo, storage, actor, case, image, dicom, bar, stats_sl
             st.caption("클릭 측정 부품이 설치되지 않았습니다(pip install -r requirements.txt). 아래 칸에 좌표를 입력해 측정할 수 있습니다.")
     c_reset.button(
         "다시 찍기", key=f"mclear-{k}", on_click=_clear_measure, args=(image.image_id, kind),
-        disabled=first is None and coords is None, width="stretch",
+        disabled=first is None and coords is None,
     )
-    if c_save.button("측정 저장", type="primary", key=f"msave-{k}", disabled=coords is None, width="stretch"):
+    if c_save.button("측정 저장", type="primary", key=f"msave-{k}", disabled=coords is None):
         try:
             if kind == KIND_DISTANCE:
                 add_distance(repo, storage, actor, image_id=image.image_id, **coords)
@@ -513,7 +729,7 @@ def _render_measure_tool(repo, storage, actor, case, image, dicom, bar, stats_sl
     )
 
 
-def _render_roi_stats(slot, dicom, box: Box) -> dict | None:
+def _render_roi_stats(slot, detail_slot, dicom, box: Box) -> dict | None:
     """넓이·ROI 사각형 안의 원본 픽셀 통계(windowing 적용 전). 사각형이 걸친 픽셀을 모두 포함한다."""
     roi = roi_from_rect(box, dicom.meta.columns, dicom.meta.rows)
     if roi is None:
@@ -529,8 +745,8 @@ def _render_roi_stats(slot, dicom, box: Box) -> dict | None:
             f"**ROI 통계** (원본 픽셀 값) · 평균 `{stats.mean:.1f}` · 표준편차 `{stats.std:.1f}` · "
             f"최소 `{stats.min:g}` · 최대 `{stats.max:g}` · 픽셀 수 `{stats.area:,}`"
         )
-        with st.expander("처리 이력에 넣는 형태 (roi, features)"):
-            st.json({"roi": roi, "features": stats_to_dict(stats)})
+    with detail_slot.expander("ROI를 처리 이력에 넣는 형태 (roi, features)"):
+        st.json({"roi": roi, "features": stats_to_dict(stats)})
     return roi
 
 
@@ -578,64 +794,6 @@ def _render_box_editor(repo, storage, actor, case, image, annotations, dicom) ->
 # ---------------------------------------------------------------- 영상 처리
 
 
-def _render_processing(repo, storage, actor, case, image, dicom, gray, level, width, window, boxes, roi) -> None:
-    if not can(actor, RUN_EXECUTE, case):
-        st.info("처리 실행은 관리자와 담당 검토자만 할 수 있습니다. 이력 탭에서 이전 결과는 볼 수 있습니다.")
-        return
-    algorithm = st.radio("알고리즘", [MEDIAN, CLAHE, OTSU], format_func=ALGORITHM_LABELS.get, horizontal=True, key=f"alg-{image.image_id}")
-    params: dict = {}
-    if algorithm == MEDIAN:
-        params["kernel_size"] = int(st.number_input("커널 크기 (3 이상의 홀수)", min_value=1, value=3, step=2, key="p-k"))
-    elif algorithm == CLAHE:
-        a, b = st.columns(2)
-        params["clip_limit"] = float(a.number_input("clip_limit (0보다 큼)", min_value=0.1, value=2.0, step=0.5, key="p-c"))
-        params["tile_grid_size"] = int(b.number_input("tile_grid_size (칸 수)", min_value=1, value=8, step=1, key="p-t"))
-    else:
-        st.caption("Otsu는 파라미터가 없습니다. 임계값은 자동으로 정해집니다.")
-    st.caption(f"현재 windowing(중심 {level:g}, 폭 {width:g})을 적용한 8비트 영상에 처리하며, 이 값도 기록됩니다.")
-    use_roi = False
-    if roi:
-        use_roi = st.checkbox(
-            "넓이·ROI로 찍은 사각형을 기록하고 결과 영상의 ROI 통계를 특징값에 넣기", value=True, key=f"useroi-{image.image_id}"
-        )
-    else:
-        st.caption("영상 위 도구에서 넓이·ROI 사각형을 찍으면 그 영역을 함께 기록할 수 있습니다.")
-
-    # 마지막 실행 결과는 session_state에 실행 ID로 남겨, 다른 위젯을 움직여도 비교 화면이 사라지지 않게 한다.
-    last_key = f"lastrun-{image.image_id}"
-    if st.button("처리 실행", type="primary", key=f"run-{image.image_id}"):
-        try:
-            with st.spinner("처리 중입니다..."):
-                outcome = run_processing(
-                    repo, storage, actor, image_id=image.image_id, algorithm=algorithm, params=params,
-                    level=level, width=width, roi=(roi["x"], roi["y"], roi["width"], roi["height"]) if use_roi and roi else None,
-                )
-        except (ProcessingError, PermissionDenied) as err:
-            st.error(err.message)
-            return
-        st.session_state[last_key] = outcome.run.run_id
-        st.success("같은 조건의 기존 결과를 불러왔습니다." if outcome.reused else "처리를 마치고 이력에 저장했습니다.")
-
-    last_id = st.session_state.get(last_key)
-    if not last_id:
-        return
-    try:
-        run, result = load_run_result(repo, storage, actor, last_id)
-    except (ProcessingError, PermissionDenied) as err:
-        st.session_state.pop(last_key, None)
-        st.error(err.message)
-        return
-    used = run.params.get("window") or {}  # 실행할 때의 windowing 값 (보이는 영역 `window`와 다르다)
-    if "level" in used and "width" in used:
-        st.caption(
-            f"최근 실행 결과입니다. 결과는 실행할 때의 windowing(중심 {used['level']:g}, 폭 {used['width']:g})으로, "
-            "원본은 지금 슬라이더 값으로 보입니다."
-        )
-    else:
-        st.caption("최근 실행 결과입니다.")
-    _compare(gray, result, window, boxes, run)
-
-
 def _compare(original, result, window: ViewWindow, boxes, run) -> None:
     a, b = st.columns(2)
     with a:
@@ -644,7 +802,8 @@ def _compare(original, result, window: ViewWindow, boxes, run) -> None:
     with b:
         st.markdown(f"**결과 · {ALGORITHM_LABELS.get(run.algorithm, run.algorithm)}**")
         _show(result, window)
-    st.json({"params": run.params, "roi": run.roi, "features": run.features, "version": run.version})
+    with st.expander("실행 조건과 특징값 (params, roi, features)"):
+        st.json({"params": run.params, "roi": run.roi, "features": run.features, "version": run.version})
 
 
 # ---------------------------------------------------------------- AI 추론
@@ -653,7 +812,7 @@ _JUDGMENT_COLORS = {"suspect": "red", "normal": "green", "hold": "orange"}
 
 
 def _render_ai(repo, storage, actor, case, image) -> None:
-    st.markdown("#### AI 참고 의견")
+    st.markdown("##### AI 참고 의견")
     st.caption(AI_DISCLAIMER)
     st.caption("AI 결과는 모델이 추정한 값입니다. 영상의 노란 박스(데이터에 붙은 정답)와는 서로 다른 것입니다.")
     shown_key = f"ai-shown-{image.image_id}"

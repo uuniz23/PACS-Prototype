@@ -70,6 +70,56 @@ APP_CSS = f"""
 [data-testid="stMain"] h1 {{ font-size: 28px !important; font-weight: 700 !important; letter-spacing: -0.01em; padding-bottom: 2px !important; }}
 [class*="st-key-card-"] {{ background: #FFFFFF; border-radius: 12px !important; }}
 
+/* ---- 상세·뷰어: 어두운 도구 막대, 검은 영상 창, 상태 줄 (PACS 판독 화면처럼) */
+.pacs-viewer-title {{ font-size: 24px !important; font-weight: 700 !important; padding: 0 !important; margin: 0 0 2px 0 !important; }}
+.pacs-viewer-title code {{ font-size: 20px; background: transparent; color: inherit; padding: 0; }}
+.st-key-viewer-toolbar {{
+  background: #0F1B2D; border: 1px solid #1B2A40; border-bottom: none; border-radius: 12px 12px 0 0;
+  padding: 10px 12px; gap: 8px !important;
+}}
+.st-key-viewer-toolbar p, .st-key-viewer-toolbar label {{ color: #C9D6E6 !important; }}
+.st-key-viewer-toolbar [data-testid="stWidgetLabel"] p {{ font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #7F93AD !important; }}
+.st-key-viewer-toolbar [data-testid="stBaseButton-secondary"],
+.st-key-viewer-toolbar [data-testid="stPopoverButton"] {{ background: #0A1424; border: 1px solid #22344F; color: #C9D6E6; }}
+.st-key-viewer-toolbar [data-testid="stPopoverButton"] p {{ color: #C9D6E6 !important; font-size: 13px; }}
+.st-key-viewer-toolbar [data-testid="stBaseButton-secondary"]:hover,
+.st-key-viewer-toolbar [data-testid="stPopoverButton"]:hover {{ border-color: #5B8DEF; color: #FFFFFF; }}
+.st-key-viewer-toolbar [data-testid="stBaseButton-secondary"]:disabled,
+.st-key-viewer-toolbar [data-testid="stPopoverButton"]:disabled {{ color: #5A6B82; border-color: #1C2B40; background: #0A1424; }}
+.st-key-viewer-toolbar [data-testid="stPopoverButton"]:disabled p {{ color: #5A6B82 !important; }}
+/* 도구 막대의 라디오를 세그먼트 버튼처럼 */
+.st-key-viewer-toolbar [data-testid="stRadioGroup"] {{
+  gap: 2px; padding: 3px; background: #0A1424; border: 1px solid #22344F; border-radius: 9px; flex-wrap: wrap;
+}}
+.st-key-viewer-toolbar [data-testid="stRadioOption"] {{ margin: 0; padding: 4px 12px; border-radius: 6px; min-height: 30px; cursor: pointer; }}
+.st-key-viewer-toolbar [data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]) {{ display: none; }}
+.st-key-viewer-toolbar [data-testid="stRadioOption"] > div {{ padding-left: 0; }}
+.st-key-viewer-toolbar [data-testid="stRadioOption"] p {{ font-size: 13px; }}
+.st-key-viewer-toolbar [data-testid="stRadioOption"]:hover {{ background: #1C2E47; }}
+.st-key-viewer-toolbar [data-testid="stRadioOption"]:has(input:checked) {{ background: {ACCENT}; }}
+.st-key-viewer-toolbar [data-testid="stRadioOption"]:has(input:checked) p {{ color: #FFFFFF !important; font-weight: 600; }}
+.st-key-viewer-filters [data-testid="stRadioOption"]:has(input:checked) {{ background: #E6EDF7; }}
+.st-key-viewer-filters [data-testid="stRadioOption"]:has(input:checked) p {{ color: #0C1B2E !important; }}
+.st-key-viewer-toolbar [data-testid="stRadioOption"]:has(input:focus-visible) {{ outline: 2px solid #5B8DEF; }}
+.st-key-viewer-toolbar [data-testid="stRadioOption"]:has(input:disabled) {{ opacity: .55; cursor: not-allowed; }}
+.st-key-viewer-stage {{
+  background: #000000; border-left: 1px solid #1B2A40; border-right: 1px solid #1B2A40;
+  padding: 10px 0; align-items: center; margin-top: -16px;
+}}
+.st-key-viewer-stage [data-testid="stImage"], .st-key-viewer-stage iframe {{ margin: 0 auto; }}
+.st-key-viewer-stage p {{ color: #C9D6E6; }}
+.st-key-viewer-status {{
+  background: #0B1524; border: 1px solid #1B2A40; border-top: 1px solid #1E2F47; border-radius: 0 0 12px 12px;
+  padding: 10px 16px; margin-top: -16px; gap: 6px !important; min-height: 20px;
+}}
+.st-key-viewer-status p, .st-key-viewer-status [data-testid="stCaptionContainer"] p {{ color: #C9D6E6 !important; font-size: 13px; }}
+.st-key-viewer-status code {{ background: #13233A; color: #E6EDF7; }}
+.st-key-viewer-status [data-testid="stBaseButton-secondary"] {{ background: transparent; border-color: #2A4161; color: #CFDBEA; }}
+/* 오른쪽 카드의 이름-값 목록 */
+.pacs-kv {{ display: flex; gap: 12px; padding: 3px 0; font-size: 13px; }}
+.pacs-kv span:first-child {{ flex: none; width: 96px; color: #6B778C; }}
+.pacs-kv span:last-child {{ min-width: 0; overflow-wrap: anywhere; }}
+
 /* ---- 사이드바 */
 [data-testid="stSidebarUserContent"] {{ padding-top: 8px; }}
 .pacs-side-logo {{ display: flex; align-items: center; gap: 12px; padding: 0 4px; }}
