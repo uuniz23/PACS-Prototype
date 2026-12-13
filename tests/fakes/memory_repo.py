@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 from datetime import datetime
+from collections.abc import Sequence
 from typing import Any, Callable, TypeVar
 
 from app.services.repo import (
@@ -44,6 +45,8 @@ from app.services.repo import (
     require_run_result_path,
     require_role,
     require_run_kind,
+    is_sha256,
+    require_check_codes,
     require_sha256,
     require_size,
     require_status,
@@ -267,8 +270,10 @@ class InMemoryRepo:
         sha256: str,
         uploader_uid: str,
         image_id: str | None = None,
+        check_codes: Sequence[str] | None = None,
     ) -> ImageRecord:
         require_rel_path(rel_path, "rel_path")
+        codes = None if check_codes is None else require_check_codes(check_codes)
         require_text(fmt, "fmt")
         require_size(size_bytes)
         require_sha256(sha256)
@@ -289,6 +294,7 @@ class InMemoryRepo:
             sha256=sha256,
             uploader_uid=uploader_uid,
             created_at=self._clock(),
+            check_codes=codes,
         )
         self._images[image.image_id] = image
         self._stamp(image.image_id)
@@ -300,6 +306,25 @@ class InMemoryRepo:
 
     def list_images(self, case_id: str) -> list[ImageRecord]:
         hits = [i for i in self._images.values() if i.case_id == case_id]
+        return self._sorted(hits, lambda i: i.image_id, newest_first=False)
+
+    def set_image_checks(self, image_id: str, check_codes: Sequence[str]) -> ImageRecord:
+        codes = require_check_codes(check_codes)
+        image = self._images.get(image_id)
+        if image is None:
+            raise NotFoundError(f"image_id를 찾을 수 없습니다: {image_id!r}")
+        image = dataclasses.replace(image, check_codes=codes)
+        self._images[image_id] = image
+        return self._out(image)
+
+    def find_images_by_sha256(self, sha256: str) -> list[ImageRecord]:
+        if not is_sha256(sha256):
+            return []
+        hits = [i for i in self._images.values() if i.sha256 == sha256]
+        return self._sorted(hits, lambda i: i.image_id, newest_first=False)
+
+    def list_flagged_images(self) -> list[ImageRecord]:
+        hits = [i for i in self._images.values() if i.check_codes]
         return self._sorted(hits, lambda i: i.image_id, newest_first=False)
 
     # ------------------------------------------------------------ annotations

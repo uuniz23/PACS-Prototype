@@ -41,6 +41,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -77,6 +78,8 @@ from app.services.repo import (
     require_run_result_path,
     require_role,
     require_run_kind,
+    is_sha256,
+    require_check_codes,
     require_sha256,
     require_size,
     require_status,
@@ -144,6 +147,7 @@ def _image(d: dict) -> ImageRecord:
         sha256=d["sha256"],
         uploader_uid=d["uploader_uid"],
         created_at=_dt(d["created_at"]),
+        check_codes=tuple(d["check_codes"]) if isinstance(d.get("check_codes"), list) else None,
     )
 
 
@@ -529,12 +533,14 @@ class FirestoreRepo:
         sha256: str,
         uploader_uid: str,
         image_id: str | None = None,
+        check_codes: Sequence[str] | None = None,
     ) -> ImageRecord:
         require_rel_path(rel_path, "rel_path")
         require_text(fmt, "fmt")
         require_size(size_bytes)
         require_sha256(sha256)
         require_text(uploader_uid, "uploader_uid")
+        codes = None if check_codes is None else require_check_codes(check_codes)
         if image_id is not None:
             require_doc_id(image_id, "image_id")
         if not is_valid_id(case_id):
@@ -551,6 +557,8 @@ class FirestoreRepo:
             "uploader_uid": uploader_uid,
             "created_at": utcnow(),
         }
+        if codes is not None:  # needs_check는 "점검 필요" 영상만 == 조건으로 찾으려고 따로 둔다
+            data.update(check_codes=list(codes), needs_check=bool(codes))
 
         # 케이스 확인과 "같은 image_id가 없을 때만 저장"을 한 transaction에서 한다.
         # 두 사람이 같은 ID로 동시에 저장해도 하나만 성공한다.
@@ -573,6 +581,23 @@ class FirestoreRepo:
         if not _queryable_id(case_id):
             return []
         images = [_image(d) for d in self._scan(self._where("images", case_id=case_id))]
+        return self._by_created(images, newest_first=False)
+
+    def set_image_checks(self, image_id: str, check_codes: Sequence[str]) -> ImageRecord:
+        codes = require_check_codes(check_codes)
+        data = self._need("images", image_id, "image_id")
+        changes = {"check_codes": list(codes), "needs_check": bool(codes)}
+        self._doc("images", image_id).update(changes)
+        return _image({**data, **changes})
+
+    def find_images_by_sha256(self, sha256: str) -> list[ImageRecord]:
+        if not is_sha256(sha256):
+            return []
+        images = [_image(d) for d in self._scan(self._where("images", sha256=sha256))]
+        return self._by_created(images, newest_first=False)
+
+    def list_flagged_images(self) -> list[ImageRecord]:
+        images = [_image(d) for d in self._scan(self._where("images", needs_check=True))]
         return self._by_created(images, newest_first=False)
 
     # ------------------------------------------------------------ annotations

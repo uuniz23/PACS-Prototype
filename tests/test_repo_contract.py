@@ -500,6 +500,54 @@ def test_add_image(repo, case):
     assert repo.get_image(img.image_id) == img
 
 
+def _img(repo, case, image_id, sha=SHA, **kw):
+    return repo.add_image(
+        case_id=case.case_id, rel_path=f"{case.case_id}/{image_id}/original.dcm", fmt="dicom", size_bytes=1,
+        sha256=sha, uploader_uid="u", image_id=image_id, **kw,
+    )
+
+
+def test_점검_전에_올린_영상은_점검_결과가_None이다(repo, case):
+    img = _img(repo, case, "old")
+    assert img.check_codes is None and repo.get_image("old").check_codes is None
+    assert repo.list_flagged_images() == []
+
+
+def test_점검_결과를_함께_저장하고_문제가_있는_영상만_점검_필요로_찾는다(repo, case):
+    ok = _img(repo, case, "ok", check_codes=[])
+    bad = _img(repo, case, "bad", sha="b" * 64, check_codes=["view_mismatch", "no_spacing", "view_mismatch"])
+    assert ok.check_codes == () and repo.get_image("ok").check_codes == ()
+    assert bad.check_codes == ("view_mismatch", "no_spacing")  # 순서를 지키고 중복은 뺀다
+    assert [i.image_id for i in repo.list_flagged_images()] == ["bad"]
+
+
+def test_점검_결과를_다시_저장할_수_있다(repo, case):
+    _img(repo, case, "old")
+    got = repo.set_image_checks("old", ["duplicate"])
+    assert got.check_codes == ("duplicate",) and repo.get_image("old").check_codes == ("duplicate",)
+    assert [i.image_id for i in repo.list_flagged_images()] == ["old"]
+    repo.set_image_checks("old", [])
+    assert repo.get_image("old").check_codes == () and repo.list_flagged_images() == []
+    with pytest.raises(NotFoundError):
+        repo.set_image_checks("nope", [])
+
+
+@pytest.mark.parametrize("bad", ["view_mismatch", [""], [3], None])
+def test_잘못된_점검_코드는_거부한다(repo, case, bad):
+    with pytest.raises(InvalidValueError):
+        _img(repo, case, "x", check_codes=bad) if bad is not None else repo.set_image_checks("x", bad)
+    assert repo.list_images(case.case_id) == []
+
+
+def test_같은_파일로_등록된_영상을_찾는다(repo, case):
+    _img(repo, case, "i1")
+    _img(repo, case, "i2", sha="b" * 64)
+    _img(repo, case, "i3")
+    assert [i.image_id for i in repo.find_images_by_sha256(SHA)] == ["i1", "i3"]
+    assert repo.find_images_by_sha256("c" * 64) == []
+    assert repo.find_images_by_sha256("not-a-hash") == []
+
+
 def test_없는_케이스에_영상을_못_붙인다(repo):
     with pytest.raises(NotFoundError):
         repo.add_image(case_id="nope", rel_path="a/b.dcm", fmt="dicom", size_bytes=1, sha256=SHA, uploader_uid="u")

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol, runtime_checkable
@@ -141,6 +142,9 @@ class ImageRecord:
     sha256: str
     uploader_uid: str
     created_at: datetime
+    # 등록 영상 자동 점검 결과(app/core/image_check의 코드). 빈 튜플 = 점검 통과,
+    # None = 점검 기능이 생기기 전에 올린 영상(아직 점검 안 함).
+    check_codes: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -347,6 +351,23 @@ def require_rel_path(path: object, name: str) -> str:
     if any(p in ("", ".", "..") for p in parts):
         raise InvalidValueError(f"{name}에 빈 구간, '.', '..'을 쓸 수 없습니다: {text!r}")
     return text
+
+
+def is_sha256(value: object) -> bool:
+    return isinstance(value, str) and bool(_SHA256_RE.match(value))
+
+
+def require_check_codes(value: object) -> tuple[str, ...]:
+    """점검 코드 목록: 비어 있지 않은 문자열들. 순서를 지키고 중복은 뺀다."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise InvalidValueError("check_codes는 문자열 목록이어야 합니다.")
+    out: list[str] = []
+    for code in value:
+        if not isinstance(code, str) or not code.strip():
+            raise InvalidValueError("check_codes에는 비어 있지 않은 문자열만 넣을 수 있습니다.")
+        if code not in out:
+            out.append(code)
+    return tuple(out)
 
 
 def require_sha256(value: object) -> str:
@@ -557,10 +578,12 @@ class Repo(Protocol):
         sha256: str,
         uploader_uid: str,
         image_id: str | None = None,
+        check_codes: Sequence[str] | None = None,
     ) -> ImageRecord:
         """영상 문서를 저장한다(파일 자체가 아니라 경로 문자열만).
 
         - `image_id`를 생략하면 Repo가 만든다. 주면 그 ID로 저장한다(파일을 먼저 저장하는 업로드용).
+        - `check_codes`: 자동 점검 결과. 주면 `needs_check`(문제가 하나라도 있는지)도 함께 저장한다.
         - 문서 ID로 쓸 수 없는 `image_id`는 `InvalidValueError`, 이미 있는 `image_id`는 `ConflictError`.
           어느 경우든 아무것도 저장하지 않는다.
         """
@@ -570,6 +593,18 @@ class Repo(Protocol):
 
     def list_images(self, case_id: str) -> list[ImageRecord]:
         """created_at 오름차순(먼저 올린 것이 먼저)."""
+        ...
+
+    def set_image_checks(self, image_id: str, check_codes: Sequence[str]) -> ImageRecord:
+        """자동 점검 결과를 (다시) 저장한다. 없는 영상은 `NotFoundError`."""
+        ...
+
+    def find_images_by_sha256(self, sha256: str) -> list[ImageRecord]:
+        """같은 파일(sha256)로 등록된 영상들(중복 등록 점검용). 잘못된 sha256은 빈 목록."""
+        ...
+
+    def list_flagged_images(self) -> list[ImageRecord]:
+        """점검에서 문제가 나온(needs_check) 영상들. 케이스 목록의 "점검 필요" 표시에 쓴다."""
         ...
 
     # ---- annotations

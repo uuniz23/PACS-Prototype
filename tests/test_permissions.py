@@ -23,6 +23,7 @@ from app.services.permissions import (
     STATUS_RESUBMIT,
     USER_MANAGE,
     CASE_DELETE,
+    IMAGE_RECHECK,
     PermissionDenied,
     can,
     list_scope,
@@ -106,6 +107,8 @@ TABLE = [
     (CASE_DELETE, ASSIGNED,                True,  False, False),
     (CASE_DELETE, REGISTERED,              True,  False, False),
     (CASE_DELETE, OTHERS,                  True,  False, False),
+    # 영상 다시 점검: 관리자만
+    (IMAGE_RECHECK, None,                  True,  False, False),
 ]
 
 
