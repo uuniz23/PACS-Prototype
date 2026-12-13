@@ -43,6 +43,7 @@ NOTE_WRITE = "note.write"  # 메모 작성
 CASE_ASSIGN = "case.assign"  # 담당 배정
 CASE_REOPEN = "case.reopen"  # 재열기
 USER_MANAGE = "user.manage"  # 역할 지정·변경
+CASE_DELETE = "case.delete"  # 케이스 삭제(딸린 영상·기록 모두). 관리자만
 
 ACTION_LABELS = {
     CASE_CREATE: "케이스 등록",
@@ -57,11 +58,12 @@ ACTION_LABELS = {
     CASE_ASSIGN: "담당 배정",
     CASE_REOPEN: "재열기",
     USER_MANAGE: "역할 지정",
+    CASE_DELETE: "케이스 삭제",
 }
 
 # 케이스 없이 판단하는 동작. 나머지는 모두 케이스가 있어야 하고, 케이스가 없으면 불가로 본다.
 # CASE_VIEW는 둘 다 된다: 케이스 없이 부르면 "목록 화면을 열 수 있나"(범위는 list_scope)를 뜻한다.
-_NO_CASE_ACTIONS = {CASE_CREATE, USER_MANAGE}
+_NO_CASE_ACTIONS = {CASE_CREATE, USER_MANAGE, CASE_DELETE}  # 케이스 삭제는 관리자만이라 케이스 없이도 판단한다
 
 # 역할별 규칙. 관리자는 모든 동작이 가능하므로 표에 없다.
 #   "always"     케이스와 상관없이 가능

@@ -287,6 +287,33 @@ class FileStorage:
         except OSError:
             pass
 
+    def delete_case_dir(self, case_id: str) -> int:
+        """케이스 폴더(`<case_id>/`)의 파일을 모두 지우고 폴더도 지운다. 지운 파일 수를 돌려준다(없으면 0).
+
+        저장 루트 밖이나 저장 루트 자체는 지우지 않는다. 심볼릭 링크는 따라가지 않고 링크만 지운다.
+        """
+        target = self._resolve(_segment(case_id, "case_id"))
+        if not target.exists():
+            return 0
+        if not target.is_dir():
+            raise StoragePathError(f"케이스 폴더가 아닙니다: {case_id}")
+        removed = 0
+        try:
+            for folder, dirs, files in os.walk(target, topdown=False):
+                for name in files:
+                    os.unlink(os.path.join(folder, name))
+                    removed += 1
+                for name in dirs:
+                    path = os.path.join(folder, name)
+                    if os.path.islink(path):
+                        os.unlink(path)
+                    else:
+                        os.rmdir(path)
+            target.rmdir()
+        except OSError as exc:
+            raise _io_error(exc, "지우지") from exc
+        return removed
+
     def delete(self, rel_path: str) -> bool:
         """파일을 지운다. 지웠으면 True, 원래 없었으면 False. 비게 된 상위 폴더도 저장 루트 전까지 지운다."""
         target = self._resolve(rel_path)

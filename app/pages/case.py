@@ -14,6 +14,7 @@ import streamlit as st
 
 from app.components.case_picker import SELECTED_CASE_KEY
 from app.components.session import get_actor
+from app.components.storage_setup import get_storage_or_stop
 from app.core.case_filter import KST, UNASSIGNED, CaseFilterError, filter_cases, registered_on
 from app.services.cases import (
     EXAM_TYPES,
@@ -27,13 +28,21 @@ from app.services.cases import (
     status_label,
 )
 from app.services.firebase_client import get_repo_or_stop
-from app.services.permissions import ADMIN, PermissionDenied, list_scope, role_of
+from app.services.case_admin import MAX_REASON_CHARS, CaseAdminError, delete_case, list_deletions
+from app.services.permissions import ADMIN, CASE_DELETE, PermissionDenied, can, list_scope, role_of
 from app.services.repo import DEFAULT_LIST_LIMIT, STATUSES
 
 # 사이드바 메뉴 이름(streamlit_app.py의 ROUTES와 같아야 한다. tests/test_case_pages.py가 확인한다)
 VIEWER_PAGE = "상세·뷰어"
 _TABLE_KEY = "case_table"
 _TABLE_IDS_KEY = "case_table_ids"
+_DELETE_FLASH_KEY = "case_delete_flash"  # 삭제 후 다시 그릴 때 보여 줄 안내 (성공 문장, 파일 문제)
+
+# 삭제 기록에 보여 줄 이름(지운 문서·파일 수)
+_COUNT_LABELS = {
+    "images": "영상", "annotations": "박스", "measurements": "측정", "runs": "처리·AI 기록",
+    "notes": "메모·리포트", "history": "상태 이력", "files": "파일",
+}
 
 
 def open_case(case_id: str) -> None:
@@ -110,6 +119,7 @@ def render_case_page() -> None:
 
     if not cases:
         st.info("조건에 맞는 케이스가 없습니다.")
+        _render_admin_tools(repo, actor, [], emails)
         return
     if raw_count >= DEFAULT_LIST_LIMIT:
         st.caption(f"최근 등록한 {DEFAULT_LIST_LIMIT}건 안에서 찾은 결과입니다. 오래된 케이스는 케이스 ID로 찾아 주세요.")
@@ -136,3 +146,91 @@ def render_case_page() -> None:
         use_container_width=True,
     )
     table.caption(f"{len(cases)}건 · 등록일은 한국 시간 기준입니다({KST}).")
+    _render_admin_tools(repo, actor, cases, emails)
+
+
+# ---------------------------------------------------------------- 관리자: 케이스 삭제
+
+
+def _counts_text(counts: dict[str, int]) -> str:
+    return ", ".join(f"{_COUNT_LABELS.get(k, k)} {v}" for k, v in counts.items())
+
+
+def _render_admin_tools(repo, actor, cases, emails) -> None:
+    """관리자에게만 보인다. 지금 목록에 보이는 케이스 중 하나를 골라 지우고, 최근 삭제 기록을 보여 준다."""
+    if not can(actor, CASE_DELETE):
+        return
+    flash = st.session_state.pop(_DELETE_FLASH_KEY, None)
+    with st.expander("관리자: 케이스 삭제", expanded=bool(flash)):
+        if flash:
+            st.success(flash["message"])
+            if flash.get("file_error"):
+                st.warning(f"기록은 모두 지웠지만 영상 파일을 지우지 못했습니다: {flash['file_error']}")
+        st.caption(
+            "케이스를 지우면 영상 파일, 박스, 측정, 처리·AI 기록, 메모·리포트, 상태 이력이 모두 지워지고 되돌릴 수 없습니다. "
+            "누가 언제 왜 지웠는지는 아래 삭제 기록에 남습니다."
+        )
+        if cases:
+            with st.form("case-delete", clear_on_submit=True):
+                target = st.selectbox(
+                    "지울 케이스",
+                    [c.case_id for c in cases],
+                    index=None,
+                    placeholder="목록에 보이는 케이스 중에서 고르세요",
+                    format_func=lambda cid: f"{cid} · " + next(
+                        f"{exam_label(c.exam_type)} · {status_label(c.status)} · {registered_on(c).isoformat()}"
+                        for c in cases if c.case_id == cid
+                    ),
+                )
+                confirm = st.text_input("확인을 위해 지울 케이스 ID를 그대로 입력하세요")
+                reason = st.text_input("삭제 사유", max_chars=MAX_REASON_CHARS, placeholder="예: 시연 전 테스트 데이터 정리")
+                submitted = st.form_submit_button("케이스 삭제", type="primary")
+            if submitted:
+                if target is None:
+                    st.error("지울 케이스를 골라 주세요.")
+                else:
+                    try:
+                        result = delete_case(
+                            repo, get_storage_or_stop(), actor, target, confirm_id=confirm, reason=reason
+                        )
+                    except (CaseAdminError, PermissionDenied) as err:
+                        st.error(err.message)
+                    else:
+                        if st.session_state.get(SELECTED_CASE_KEY) == target:
+                            st.session_state.pop(SELECTED_CASE_KEY, None)  # 다른 화면이 지운 케이스를 열지 않게
+                        st.session_state[_DELETE_FLASH_KEY] = {
+                            "message": f"케이스 {target}을(를) 삭제했습니다. ({_counts_text(result.record.counts)})",
+                            "file_error": result.file_error,
+                        }
+                        st.rerun()
+
+        st.markdown("**최근 삭제 기록**")
+        try:
+            records = list_deletions(repo, actor, limit=20)
+        except PermissionDenied as err:
+            st.error(err.message)
+            return
+        if not records:
+            st.caption("아직 삭제한 케이스가 없습니다.")
+            return
+        who = dict(emails)
+        for uid in {r.actor_uid for r in records} - who.keys():
+            user = repo.get_user(uid)
+            if user is not None:
+                who[uid] = user.email
+        st.dataframe(
+            [
+                {
+                    "삭제 시간": r.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                    "케이스 ID": r.case_id,
+                    "검사 구분": exam_label(r.exam_type),
+                    "삭제 전 상태": status_label(r.status),
+                    "사유": r.reason,
+                    "삭제한 사람": who.get(r.actor_uid, r.actor_uid),
+                    "함께 지운 것": _counts_text(r.counts),
+                }
+                for r in records
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )

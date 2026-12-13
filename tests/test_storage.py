@@ -271,3 +271,29 @@ def test_읽기_권한이_없으면_안내문_오류(storage, monkeypatch):
     monkeypatch.setattr(Path, "read_bytes", no_permission)
     with pytest.raises(StorageIOError, match="읽지"):
         storage.read("c1/i1/original.dcm")
+
+
+# ---------------------------------------------------------------- 케이스 폴더 삭제
+
+
+def test_delete_case_dir는_케이스_폴더의_파일을_모두_지운다(storage):
+    storage.save(original_path("case1", "img1"), b"a")
+    storage.save(result_path("case1", "img1", "r.png"), b"b")
+    storage.save(original_path("case1", "img2"), b"c")
+    storage.save(original_path("case2", "img9"), b"d")  # 다른 케이스
+    assert storage.delete_case_dir("case1") == 3
+    assert not (storage.root / "case1").exists()
+    assert storage.exists(original_path("case2", "img9"))
+    assert storage.root.is_dir()  # 저장 루트는 남는다
+
+
+def test_delete_case_dir_폴더가_없으면_0(storage):
+    assert storage.delete_case_dir("nothing") == 0
+
+
+@pytest.mark.parametrize("bad", ["", "..", "a/b", "../x", "a\\b", "C:"])
+def test_delete_case_dir는_케이스_ID가_아니면_거부한다(storage, bad):
+    storage.save(original_path("case1", "img1"), b"a")
+    with pytest.raises(StoragePathError):
+        storage.delete_case_dir(bad)
+    assert storage.exists(original_path("case1", "img1"))

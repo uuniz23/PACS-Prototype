@@ -22,6 +22,7 @@ from app.services.permissions import (
     STATUS_CHANGE,
     STATUS_RESUBMIT,
     USER_MANAGE,
+    CASE_DELETE,
     PermissionDenied,
     can,
     list_scope,
@@ -100,6 +101,11 @@ TABLE = [
     (CASE_REOPEN, OTHERS,                  True,  False, False),
     # 역할 지정: 관리자만
     (USER_MANAGE, None,                    True,  False, False),
+    # 케이스 삭제: 관리자만 (자기가 등록했거나 담당이어도 불가)
+    (CASE_DELETE, None,                    True,  False, False),
+    (CASE_DELETE, ASSIGNED,                True,  False, False),
+    (CASE_DELETE, REGISTERED,              True,  False, False),
+    (CASE_DELETE, OTHERS,                  True,  False, False),
 ]
 
 
@@ -146,7 +152,7 @@ def test_uid가_없으면_불가():
 
 def test_모르는_동작은_오류():
     with pytest.raises(ValueError):
-        can(user("admin"), "case.delete")
+        can(user("admin"), "case.unknown")
 
 
 # ---------------------------------------------------------------- 케이스 없이 부른 경우
