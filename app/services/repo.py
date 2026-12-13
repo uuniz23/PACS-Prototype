@@ -60,6 +60,11 @@ STATUSES = (
     STATUS_COMPLETED,
 )
 
+# 검토자 판정(완료할 때 고른다): 정상, 폐렴 의심. 화면에는 한국어로 보여 준다(core/state_machine.py).
+VERDICT_NORMAL = "normal"
+VERDICT_PNEUMONIA_SUSPECTED = "pneumonia_suspected"
+VERDICTS = (VERDICT_NORMAL, VERDICT_PNEUMONIA_SUSPECTED)
+
 # runs의 종류. 영상 처리 기록과 AI 추론 기록(ai_classification)을 같은 목록에서 구분한다.
 RUN_KIND_IMAGE = "image_processing"
 RUN_KIND_AI = "ai_classification"
@@ -118,6 +123,9 @@ class CaseRecord:
     assignee_uid: str | None  # 담당자(배정 전에는 None)
     created_at: datetime  # 등록일
     updated_at: datetime
+    # 검토자 판정(VERDICTS). 처음 완료하기 전에는 None. 재열기해도 지우지 않고 다음 완료 때 덮어쓴다.
+    # 이 필드가 생기기 전에 저장된 케이스는 None으로 읽는다.
+    verdict: str | None = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +213,7 @@ class HistoryRecord:
     actor_uid: str
     reason: str | None
     created_at: datetime
+    verdict: str | None = None  # 이 변경에서 정한 판정(완료할 때만). 이전 기록은 None으로 읽는다.
 
 
 @dataclass(frozen=True)
@@ -297,6 +306,12 @@ def require_status(status: object, name: str = "status") -> str:
     if status not in STATUSES:
         raise InvalidValueError(f"{name}는 {STATUSES} 중 하나여야 합니다: {status!r}")
     return status  # type: ignore[return-value]
+
+
+def require_verdict(verdict: object) -> str:
+    if verdict not in VERDICTS:
+        raise InvalidValueError(f"verdict는 {VERDICTS} 중 하나여야 합니다: {verdict!r}")
+    return verdict  # type: ignore[return-value]
 
 
 def require_rel_path(path: object, name: str) -> str:
@@ -467,7 +482,7 @@ class Repo(Protocol):
     # ---- cases
 
     def create_case(self, *, exam_type: str, registrant_uid: str, actor_uid: str | None = None) -> CaseRecord:
-        """status=received, assignee_uid=None으로 만들고 history에 '등록' 한 줄을 남긴다.
+        """status=received, assignee_uid=None, verdict=None으로 만들고 history에 '등록' 한 줄을 남긴다.
 
         `actor_uid`를 생략하면 registrant_uid가 실행자로 기록된다.
         """
@@ -496,11 +511,14 @@ class Repo(Protocol):
         reason: str | None = None,
         assignee_uid: str | None = None,
         expected_status: str | None = None,
+        verdict: str | None = None,
     ) -> CaseRecord:
         """상태를 바꾸고 history에 한 줄 남긴다(둘은 함께 성공하거나 함께 실패한다).
 
         - `expected_status`가 주어졌는데 현재 상태와 다르면 `ConflictError`(저장 안 함).
         - `assignee_uid`가 주어지면 담당자도 같이 바꾼다. None이면 담당자는 그대로.
+        - `verdict`가 주어지면 케이스의 판정을 바꾸고 history에도 남긴다. None이면 판정은 그대로
+          (history의 verdict는 None). 알 수 없는 값은 `InvalidValueError`(저장 안 함).
         - 상태는 이 메서드로만 바뀐다. 전이표 검사는 호출하는 서비스가 한다.
         """
         ...

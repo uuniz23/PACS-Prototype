@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+from app.components.case_picker import SELECTED_CASE_KEY
 from app.components.session import get_actor
 from app.core.case_filter import KST, UNASSIGNED, CaseFilterError, filter_cases, registered_on
 from app.services.cases import (
@@ -31,7 +32,6 @@ from app.services.repo import DEFAULT_LIST_LIMIT, STATUSES
 
 # 사이드바 메뉴 이름(streamlit_app.py의 ROUTES와 같아야 한다. tests/test_case_pages.py가 확인한다)
 VIEWER_PAGE = "🖼️ 상세·뷰어"
-SELECTED_CASE_KEY = "selected_case_id"
 _TABLE_KEY = "case_table"
 _TABLE_IDS_KEY = "case_table_ids"
 

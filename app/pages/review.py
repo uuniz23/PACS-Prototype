@@ -1,7 +1,10 @@
-"""검토 화면: 상태 변경(T13) 아래에 메모와 리포트 영역을 둔다.
+"""검토 화면: 상태 변경(Task 11) 아래에 메모와 리포트 영역을 둔다.
 
-- 케이스는 `st.session_state["selected_case_id"]`(케이스 목록에서 고른 것)를 쓴다.
+- 케이스는 `st.session_state["selected_case_id"]`(케이스 목록에서 고른 것)를 쓰고, ID를 직접 입력할 수도 있다.
 - 입력칸과 버튼은 권한이 있을 때만 보인다(편의). 최종 검사는 서비스 함수가 한다.
+- 상태 변경: 상태·담당자·판정을 보여 주고, 상태 규칙과 역할을 모두 만족하는 동작만 버튼으로 보여 준다
+  (`review.allowed_actions`). 동작마다 필요한 입력(담당 검토자, 판정, 사유, 보완 메모)을 받는다.
+  성공하면 다시 그려 바뀐 상태를 바로 보여 주고, 실패하면 이유(권한, 전이, 조건, 충돌)를 보여 준다.
 - 메모: 입력 → 저장 → 목록(최신 판, "수정됨" 표시, 이전 판 보기, 수정).
 - 리포트: 처리 실행 고르기 → 소견 입력 → 미리보기 → 저장. 저장된 최신 판과 이전 판을 볼 수 있다.
 """
@@ -10,10 +13,22 @@ from __future__ import annotations
 
 import streamlit as st
 
+from app.components.case_picker import pick_case_id
 from app.components.session import get_actor
 from app.core.case_filter import KST
 from app.core.report import DISCLAIMER, VERDICTS
-from app.services.cases import CaseError, get_visible_case
+from app.core.state_machine import (
+    ASSIGN,
+    COMPLETE,
+    EVENT_LABELS,
+    REOPEN,
+    REQUEST_REVISION,
+    RESUBMIT,
+    VERDICT_LABELS,
+    TransitionError,
+)
+from app.core.state_machine import VERDICTS as CASE_VERDICTS
+from app.services.cases import CaseError, assignee_candidates, get_visible_case, people_emails, status_label
 from app.services.firebase_client import get_repo_or_stop
 from app.services.notes import (
     MAX_NOTE_CHARS,
@@ -23,7 +38,7 @@ from app.services.notes import (
     list_memo_threads,
     save_memo,
 )
-from app.services.permissions import NOTE_WRITE, STATUS_CHANGE, PermissionDenied, can
+from app.services.permissions import NOTE_WRITE, STATUS_CHANGE, PermissionDenied, can, list_scope
 from app.services.report import (
     algorithm_label,
     build_report_draft,
@@ -31,8 +46,10 @@ from app.services.report import (
     latest_report,
     save_report,
 )
+from app.services.review import ReviewError, allowed_actions, change_case_status
 
-SELECTED_CASE_KEY = "selected_case_id"
+HISTORY_PAGE = "🕘 이력"  # streamlit_app.py의 ROUTES와 같아야 한다(tests/test_review_pages.py가 확인)
+_FLASH_KEY = "review_flash"
 
 
 def _when(value) -> str:
@@ -47,9 +64,14 @@ def render_review_page() -> None:
     if actor is None:
         st.warning("로그인 정보가 없습니다.")
         return
-    case_id = st.session_state.get(SELECTED_CASE_KEY)
+    try:
+        list_scope(actor)
+    except PermissionDenied as err:
+        st.warning(err.message)
+        return
+    case_id = pick_case_id("review_case_id")
     if not case_id:
-        st.info("케이스를 먼저 골라 주세요. 케이스 목록에서 행을 선택하면 이곳으로 이동합니다.")
+        st.info("케이스를 먼저 골라 주세요. 케이스 목록에서 행을 선택하거나 케이스 ID를 입력하세요.")
         return
 
     repo = get_repo_or_stop()
@@ -59,14 +81,85 @@ def render_review_page() -> None:
         st.error(err.message)
         return
 
-    st.subheader(f"케이스 {case.case_id}")
-    st.caption("상태 변경은 준비 중입니다. (T13)")  # 상태 변경 영역 자리
+    _render_status(repo, actor, case)
 
     tab_memo, tab_report = st.tabs(["메모", "리포트"])
     with tab_memo:
         _render_memos(repo, actor, case)
     with tab_report:
         _render_report(repo, actor, case)
+
+
+# ---------------------------------------------------------------- 상태 변경
+
+
+def _go_history() -> None:
+    st.session_state["current_page"] = HISTORY_PAGE
+
+
+def _render_status(repo, actor, case) -> None:
+    try:
+        emails = people_emails(repo, actor, [case])
+    except PermissionDenied as err:
+        st.error(err.message)
+        return
+    flash = st.session_state.pop(_FLASH_KEY, None)
+    if flash:
+        st.success(flash)
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("상태", status_label(case.status))
+    col2.metric("담당자", emails.get(case.assignee_uid, case.assignee_uid) if case.assignee_uid else "미배정")
+    col3.metric("판정", VERDICT_LABELS.get(case.verdict, case.verdict) if case.verdict else "없음")
+    if case.verdict and case.status != "completed":
+        st.caption("판정은 이전 완료 때 고른 값입니다. 다시 완료하면 새 판정으로 바뀝니다.")
+    st.caption(f"케이스 ID: {case.case_id} · 등록자: {emails.get(case.registrant_uid, case.registrant_uid)}")
+    st.button("🕘 이 케이스의 이력 보기", on_click=_go_history)
+
+    actions = allowed_actions(actor, case)
+    with st.expander("상태 변경", expanded=bool(actions)):
+        if not actions:
+            st.caption("지금 상태에서 내가 할 수 있는 상태 변경이 없습니다.")
+        for action in actions:
+            _action_form(repo, actor, case, action)
+
+
+def _action_form(repo, actor, case, action: str) -> None:
+    """동작 하나의 입력칸과 버튼. 성공하면 안내문을 남기고 다시 그린다."""
+    label = EVENT_LABELS[action]
+    with st.form(f"status-{action}-{case.case_id}", border=True):
+        st.markdown(f"**{label}**")
+        kwargs = {}
+        if action == ASSIGN:
+            candidates = assignee_candidates(repo, actor)
+            emails = {u.uid: u.email for u in candidates}
+            kwargs["assignee_uid"] = st.selectbox(
+                "담당 검토자", list(emails), index=None, format_func=lambda uid: emails.get(uid, uid),
+                placeholder="검토자를 고르세요",
+            )
+            if not candidates:
+                st.caption("검토자 역할인 사용자가 없습니다. 사용자 메뉴에서 역할을 먼저 지정해 주세요.")
+        elif action == COMPLETE:
+            st.caption("리포트(아래 리포트 탭)를 먼저 저장해야 완료할 수 있습니다.")
+            kwargs["verdict"] = st.radio(
+                "검토자 판정", list(CASE_VERDICTS), index=None, format_func=VERDICT_LABELS.get, horizontal=True
+            )
+        elif action in (REQUEST_REVISION, REOPEN):
+            kwargs["reason"] = st.text_area("사유", placeholder="사유를 적어 주세요(필수)")
+        elif action == RESUBMIT:
+            kwargs["note"] = st.text_area(
+                "보완 내용 메모", max_chars=MAX_NOTE_CHARS, placeholder="무엇을 보완했는지 적어 주세요(필수)"
+            )
+        submitted = st.form_submit_button(label)
+
+    if submitted:
+        try:
+            updated = change_case_status(repo, actor, case.case_id, action, **kwargs)
+        except (PermissionDenied, TransitionError, ReviewError) as err:
+            st.error(err.message)
+            return
+        st.session_state[_FLASH_KEY] = f"'{label}' 완료: 지금 상태는 '{status_label(updated.status)}'입니다."
+        st.rerun()
 
 
 # ---------------------------------------------------------------- 메모

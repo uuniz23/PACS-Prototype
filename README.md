@@ -11,11 +11,11 @@ Python · Streamlit · Firebase(Authentication, Cloud Firestore) 기반 교육�
 PACS-Prototype/
 ├── streamlit_app.py          앱 진입점 (streamlit run 대상)
 ├── app/
-│   ├── components/           사이드바, 로그인 세션, 준비 중 표시
+│   ├── components/           사이드바, 로그인 세션, 케이스 고르기, 준비 중 표시
 │   ├── pages/                화면 (로그인, 케이스, 뷰어, 검토, 이력, 사용자)
 │   ├── ai/                   AI 모델 호출 (torch는 이 폴더에서만 사용)
-│   ├── services/             로그인, 저장소(Repo), 권한, 케이스·영상, 영상 처리, 측정, AI 추론, 메모·리포트, 파일 저장
-│   └── core/                 순수 계산 함수 (DICOM, windowing, 알고리즘, ROI, 측정, AI 판정·지표, 리포트 글 등)
+│   ├── services/             로그인, 저장소(Repo), 권한, 케이스·영상, 영상 처리, 측정, AI 추론, 메모·리포트, 검토 상태 변경·이력, 파일 저장
+│   └── core/                 순수 계산 함수 (DICOM, windowing, 알고리즘, ROI, 측정, AI 판정·지표, 리포트 글, 검토 상태 규칙 등)
 ├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정, 케이스 임시 배정, 박스 확인, 박스 크기 mm 분포, AI 평가·측정)
 ├── reports/
 │   ├── ai_eval/              AI 성능 평가 결과 (점수·지표·임계값 비교·사례, 영상 제외)

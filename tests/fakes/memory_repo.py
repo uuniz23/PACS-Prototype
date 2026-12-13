@@ -47,6 +47,7 @@ from app.services.repo import (
     require_status,
     require_query_text,
     require_text,
+    require_verdict,
     utcnow,
 )
 
@@ -97,7 +98,7 @@ class InMemoryRepo:
             raise NotFoundError(f"image_id를 찾을 수 없습니다: {image_id!r}")
         return image
 
-    def _log(self, case_id, event, from_status, to_status, actor_uid, reason, now) -> None:
+    def _log(self, case_id, event, from_status, to_status, actor_uid, reason, now, verdict=None) -> None:
         self._history.append(
             HistoryRecord(
                 case_id=case_id,
@@ -107,6 +108,7 @@ class InMemoryRepo:
                 actor_uid=actor_uid,
                 reason=reason,
                 created_at=now,
+                verdict=verdict,
             )
         )
         self._stamp(f"history:{len(self._history) - 1}")
@@ -221,6 +223,7 @@ class InMemoryRepo:
         reason: str | None = None,
         assignee_uid: str | None = None,
         expected_status: str | None = None,
+        verdict: str | None = None,
     ) -> CaseRecord:
         # 먼저 모두 검사하고, 통과한 뒤에만 저장한다(중간에 실패해도 반쪽 저장이 없게).
         require_status(to_status, "to_status")
@@ -232,6 +235,8 @@ class InMemoryRepo:
             require_query_text(assignee_uid, "assignee_uid")
         if expected_status is not None:
             require_status(expected_status, "expected_status")
+        if verdict is not None:
+            require_verdict(verdict)
         case = self._need_case(case_id)
         if expected_status is not None and case.status != expected_status:
             raise ConflictError(f"현재 상태가 {case.status!r}이어서 {expected_status!r} 기대와 다릅니다.")
@@ -240,10 +245,11 @@ class InMemoryRepo:
             case,
             status=to_status,
             assignee_uid=assignee_uid if assignee_uid is not None else case.assignee_uid,
+            verdict=verdict if verdict is not None else case.verdict,
             updated_at=now,
         )
         self._cases[case_id] = updated
-        self._log(case_id, event, case.status, to_status, actor_uid, reason, now)
+        self._log(case_id, event, case.status, to_status, actor_uid, reason, now, verdict)
         return self._out(updated)
 
     # ------------------------------------------------------------ images
