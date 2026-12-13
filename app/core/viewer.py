@@ -82,6 +82,62 @@ def view_window(
     return ViewWindow(x0, y0, w, h, display_width / w)
 
 
+def click_to_original(
+    value: object, window: ViewWindow, shown_width: int, shown_height: int, cols: int, rows: int
+) -> tuple[float, float] | None:
+    """영상을 클릭한 위치(화면 좌표)를 원본 픽셀 좌표 (x, y)로 바꾼다.
+
+    `value`는 클릭 부품(streamlit-image-coordinates)이 돌려준 dict다:
+    클릭 위치 x, y와 화면에 실제로 보인 영상 크기 width, height(칸이 좁으면 줄어든다).
+    화면 좌표 → 그린 영상 좌표(shown_width/height 비율) → 원본 좌표(window.scale, offset) 순서로 바꾼다.
+    영상 밖 좌표는 가장자리로 맞춘다. 소수 첫째 자리까지. 값이 없거나 이상하면 None.
+    """
+    if not isinstance(value, dict):
+        return None
+    try:
+        x, y = float(value["x"]), float(value["y"])
+        disp_w, disp_h = float(value["width"]), float(value["height"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(np.isfinite(v) for v in (x, y, disp_w, disp_h)) or disp_w <= 0 or disp_h <= 0:
+        return None
+    ox = window.x0 + x * (shown_width / disp_w) / window.scale
+    oy = window.y0 + y * (shown_height / disp_h) / window.scale
+    return round(min(max(ox, 0.0), float(cols)), 1), round(min(max(oy, 0.0), float(rows)), 1)
+
+
+def measure_click(kind: str, first: tuple[float, float] | None, point: tuple[float, float]):
+    """측정 도구에서 영상을 한 번 클릭했을 때의 다음 상태를 돌려준다: (첫 점, 좌표).
+
+    - 첫 점이 없으면: 이 점이 첫 점이 되고 좌표는 아직 없다 → (point, None)
+    - 첫 점이 있으면: 두 점으로 측정 좌표를 만들고 처음으로 돌아간다 → (None, coords)
+      거리는 {"x1","y1","x2","y2"}, 넓이는 두 점을 대각선 양 끝으로 하는 사각형 {"x","y","width","height"}.
+    """
+    if first is None:
+        return point, None
+    (x1, y1), (x2, y2) = first, point
+    if kind == "distance":
+        return None, {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+    box = rect_from_drag(x1, y1, x2, y2)
+    return None, {"x": box.x, "y": box.y, "width": box.width, "height": box.height}
+
+
+def rect_from_drag(x1: float, y1: float, x2: float, y2: float) -> Box:
+    """두 점(사각형의 대각선 양 끝)으로 사각형을 만든다. 어느 방향으로 끌어도 왼쪽 위가 (x, y)다."""
+    return Box(min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1))
+
+
+def roi_from_rect(box: Box, cols: int, rows: int) -> dict | None:
+    """사각형을 ROI 통계용 정수 영역(roi_to_dict 형태)으로. 걸친 픽셀을 모두 포함한다. 1픽셀보다 작으면 None."""
+    x0 = max(int(np.floor(box.x)), 0)
+    y0 = max(int(np.floor(box.y)), 0)
+    x1 = min(int(np.ceil(box.x + box.width)), cols)
+    y1 = min(int(np.ceil(box.y + box.height)), rows)
+    if x1 - x0 < 1 or y1 - y0 < 1:
+        return None
+    return roi_to_dict(x0, y0, x1 - x0, y1 - y0)
+
+
 def render_view(
     gray: np.ndarray,
     window: ViewWindow,

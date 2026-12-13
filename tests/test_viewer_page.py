@@ -103,14 +103,100 @@ def test_처리_결과는_다른_위젯을_움직여도_계속_보인다(repo, t
     assert any("최근 실행 결과" in c.value for c in at.caption)
 
 
-# ---------------------------------------------------------------- 측정 도구
+# ---------------------------------------------------------------- 측정 도구 (영상 클릭 → 좌표칸 → 저장)
+
+
+def set_coords(at, image_id, kind, **values):
+    """영상을 클릭한 것처럼 좌표칸을 채운다(클릭 콜백이 채우는 칸과 같다)."""
+    prefix = {"x1": "mx1", "y1": "my1", "x2": "mx2", "y2": "my2", "x": "mx", "y": "my", "width": "mw", "height": "mh"}
+    for name, v in values.items():
+        at.number_input(key=f"{prefix[name]}-{image_id}-{kind}").set_value(v)
+    return at.run()
+
+
+def save_button(at):
+    return [b for b in at.main.button if b.label == "측정 저장"][0]
+
+
+def test_좌표를_찍기_전에는_저장_버튼이_꺼져_있고_안내가_나온다(repo, tmp_path):
+    case, images = make_case(repo, tmp_path)
+    at = open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
+    assert save_button(at).disabled
+    assert any("차례로 클릭하세요" in c.value for c in at.caption)
+    assert not at.exception
+
+
+def test_영상을_두_번_클릭하면_원본_좌표로_칸이_채워진다():
+    def script():
+        import streamlit as st
+
+        from app.core.viewer import view_window
+        from app.pages.viewer import _on_measure_click
+
+        # 48x64 영상을 900x1200으로 그렸는데 칸이 좁아 450x600으로 보인 경우
+        st.session_state["mview-i"] = (view_window(48, 64, 1.0), 900, 1200, 48, 64)
+        st.session_state["mclick-i-distance"] = {"x": 0, "y": 0, "width": 450, "height": 600, "unix_time": 1}
+        _on_measure_click("i", "distance")
+        st.text(repr((st.session_state.get("mfirst-i-distance"), st.session_state.get("mx1-i-distance"))))
+        st.session_state["mclick-i-distance"] = {"x": 225, "y": 600, "width": 450, "height": 600, "unix_time": 2}
+        _on_measure_click("i", "distance")
+        st.text(repr((st.session_state.get("mfirst-i-distance"),
+                      [st.session_state.get(f"{p}-i-distance") for p in ("mx1", "my1", "mx2", "my2")])))
+
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(script).run()
+    assert not at.exception
+    assert [t.value for t in at.text] == ["((0.0, 0.0), None)", "(None, [0.0, 0.0, 24.0, 64.0])"]
+
+
+def test_넓이_모드는_두_모서리로_사각형을_만든다():
+    def script():
+        import streamlit as st
+
+        from app.core.viewer import view_window
+        from app.pages.viewer import _on_measure_click
+
+        st.session_state["mview-i"] = (view_window(48, 64, 1.0), 900, 1200, 48, 64)
+        for n, (x, y) in enumerate([(900, 1200), (300, 150)]):  # 오른쪽 아래 → 왼쪽 위 순서로 찍어도 된다
+            st.session_state["mclick-i-area"] = {"x": x, "y": y, "width": 900, "height": 1200, "unix_time": n}
+            _on_measure_click("i", "area")
+        st.text(repr([st.session_state.get(f"{p}-i-area") for p in ("mx", "my", "mw", "mh")]))
+
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(script).run()
+    assert [t.value for t in at.text] == ["[16.0, 8.0, 32.0, 56.0]"]
+
+
+def test_검토자에게는_영상이_클릭_부품으로_그려진다(repo, tmp_path, monkeypatch):
+    from app.pages import viewer as page
+
+    calls = []
+    monkeypatch.setattr(page, "_click_image", lambda rgb, **kw: calls.append((rgb.shape, kw)))
+    case, images = make_case(repo, tmp_path)
+    open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
+    ((shape, kw),) = calls
+    assert kw["key"] == f"mclick-{images[0].image_id}-distance" and callable(kw["on_click"])
+    assert shape == (1200, 900, 3)  # 48x64 영상을 너비 900으로 그린다
+
+
+def test_등록자에게는_클릭_부품을_쓰지_않는다(repo, tmp_path, monkeypatch):
+    from app.pages import viewer as page
+
+    calls = []
+    monkeypatch.setattr(page, "_click_image", lambda rgb, **kw: calls.append(kw))
+    case, _ = make_case(repo, tmp_path, assignee=None, registrant=UID)
+    at = open_viewer(login_as(repo, tmp_path, "uploader"), case.case_id)
+    assert calls == [] and not at.exception
 
 
 def test_검토자가_거리를_저장하면_서버가_계산해_기록하고_목록에_나온다(repo, tmp_path):
     case, images = make_case(repo, tmp_path)
     at = open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
-    # 기본값: 점 1 (0, 0), 점 2 (100 → 영상 가로 48로 제한되어 48, 0)
-    [b for b in at.main.button if b.label == "측정 저장"][0].click().run()
+    at = set_coords(at, images[0].image_id, "distance", x1=0.0, y1=0.0, x2=48.0, y2=0.0)
+    assert any("미리보기(초록색)" in c.value for c in at.caption)
+    save_button(at).click().run()
     assert not at.exception and not at.error
     got = repo.list_measurements(images[0].image_id)
     assert len(got) == 1 and got[0].kind == "distance" and got[0].unit == "mm" and got[0].author_uid == UID
@@ -123,10 +209,16 @@ def test_화면에서_넓이를_저장한다(repo, tmp_path):
     case, images = make_case(repo, tmp_path)
     at = open_viewer(login_as(repo, tmp_path, "admin"), case.case_id)
     [r for r in at.main.radio if r.key == f"mkind-{images[0].image_id}"][0].set_value("area").run()
-    [b for b in at.main.button if b.label == "측정 저장"][0].click().run()
+    at = set_coords(at, images[0].image_id, "area", x=0.0, y=0.0, width=48.0, height=50.0)
+    # 넓이 사각형은 ROI 통계(원본 픽셀 값)도 보여 준다: 48x50 = 2,400픽셀
+    assert any("ROI 통계" in m.value and "평균" in m.value and "픽셀 수 `2,400`" in m.value for m in at.markdown)
+    save_button(at).click().run()
     assert not at.exception and not at.error
     (m,) = repo.list_measurements(images[0].image_id)
-    assert m.kind == "area" and m.unit == "mm2" and m.value == pytest.approx(48 * 0.14 * 50 * 0.14)  # 기본 폭은 영상 가로(48)로 제한
+    assert m.kind == "area" and m.unit == "mm2" and m.value == pytest.approx(48 * 0.14 * 50 * 0.14)
+    # 저장하면 찍던 좌표를 비우고, 저장된 측정은 목록에 나온다
+    assert at.number_input(key=f"mx-{images[0].image_id}-area").value is None
+    assert save_button(at).disabled
 
 
 def test_등록자는_측정_저장_삭제_버튼이_없고_저장된_측정은_볼_수_있다(repo, tmp_path):
@@ -172,7 +264,8 @@ def test_PixelSpacing이_없는_영상은_안내하고_픽셀_단위로_저장�
     ).image
     at = open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
     assert any("실제 크기를 알 수 없어 픽셀 단위로 표시합니다" in w.value for w in at.warning)
-    [b for b in at.main.button if b.label == "측정 저장"][0].click().run()
+    at = set_coords(at, img.image_id, "distance", x1=0.0, y1=0.0, x2=48.0, y2=0.0)
+    save_button(at).click().run()
     (m,) = repo.list_measurements(img.image_id)
     assert m.unit == "px" and m.pixel_spacing is None and m.value == pytest.approx(48.0)
     assert not at.exception
@@ -181,8 +274,10 @@ def test_PixelSpacing이_없는_영상은_안내하고_픽셀_단위로_저장�
 def test_확대_배율을_바꿔도_측정_목록_값은_그대로다(repo, tmp_path):
     case, images = make_case(repo, tmp_path)
     at = open_viewer(login_as(repo, tmp_path, "reviewer"), case.case_id)
-    [b for b in at.main.button if b.label == "측정 저장"][0].click().run()
+    at = set_coords(at, images[0].image_id, "distance", x1=0.0, y1=0.0, x2=48.0, y2=0.0)
+    save_button(at).click().run()
     before = repo.list_measurements(images[0].image_id)
+    assert len(before) == 1
     zoom = [s for s in at.main.slider if s.key == f"zoom-{images[0].image_id}"][0]
     zoom.set_value(2.5).run()
     assert not at.exception
