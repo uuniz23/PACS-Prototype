@@ -29,7 +29,7 @@ from app.services.repo import (
     STATUS_RECEIVED,
     STATUSES,
     VERDICT_NORMAL,
-    VERDICT_PNEUMONIA_SUSPECTED,
+    VERDICT_SUSPECT,
     VERDICTS,
 )
 
@@ -58,8 +58,17 @@ def test_동작_이름은_영어_상수이고_화면용_한국어가_있다():
 
 
 def test_판정_저장값과_한국어():
-    assert VERDICTS == ("normal", "pneumonia_suspected")
-    assert sm.VERDICT_LABELS == {VERDICT_NORMAL: "정상", VERDICT_PNEUMONIA_SUSPECTED: "폐렴 의심"}
+    assert VERDICTS == ("normal", "suspect")
+    assert sm.VERDICT_LABELS == {VERDICT_NORMAL: "정상 소견", VERDICT_SUSPECT: "이상 소견 의심"}
+
+
+def test_케이스_판정은_리포트_판정_중_완료할_수_있는_값이다():
+    """케이스 판정은 최신 리포트 판정을 그대로 가져온다. 값과 한국어가 리포트와 어긋나면 안 된다."""
+    from app.core.report import VERDICTS as REPORT_VERDICTS
+
+    assert set(VERDICTS) <= set(REPORT_VERDICTS)
+    assert set(REPORT_VERDICTS) - set(VERDICTS) == {"", "hold"}  # 미정·판단 보류는 완료할 수 없다
+    assert all(sm.VERDICT_LABELS[v] == REPORT_VERDICTS[v] for v in VERDICTS)
 
 
 def test_전이표가_design_md와_같다():
@@ -147,9 +156,9 @@ def test_배정_조건을_채우면_통과():
     assert check_transition(STATUS_RECEIVED, ASSIGN, assignee_uid="rv1", image_count=3) == STATUS_ASSIGNED
 
 
-@pytest.mark.parametrize("verdict", [None, "", "정상", "NORMAL", "abnormal"])
-def test_완료는_판정을_골라야_한다(verdict):
-    with pytest.raises(TransitionError, match="판정"):
+@pytest.mark.parametrize("verdict", [None, "", "hold", "정상", "NORMAL", "abnormal", "pneumonia_suspected"])
+def test_완료는_리포트_판정이_정상이나_의심이어야_한다(verdict):
+    with pytest.raises(TransitionError, match="리포트 판정이 '.*'이면 완료할 수 없습니다"):
         check_transition(STATUS_IN_REVIEW, COMPLETE, verdict=verdict, report_written=True)
 
 

@@ -43,7 +43,7 @@ from app.services.repo import (
     STATUS_IN_REVIEW,
     STATUS_RECEIVED,
     VERDICT_NORMAL,
-    VERDICT_PNEUMONIA_SUSPECTED,
+    VERDICT_SUSPECT,
 )
 from tests.fakes.fake_firestore import FAKE_SDK, FakeFirestore
 from tests.fakes.memory_repo import InMemoryRepo
@@ -440,11 +440,11 @@ def test_새_케이스와_기록의_판정은_None(repo, case):
 
 def test_판정을_주면_케이스와_history에_함께_남는다(repo, case):
     out = repo.change_status(
-        case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=VERDICT_PNEUMONIA_SUSPECTED,
+        case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=VERDICT_SUSPECT,
     )
-    assert out.verdict == VERDICT_PNEUMONIA_SUSPECTED
-    assert repo.get_case(case.case_id).verdict == VERDICT_PNEUMONIA_SUSPECTED
-    assert repo.list_history(case.case_id)[-1].verdict == VERDICT_PNEUMONIA_SUSPECTED
+    assert out.verdict == VERDICT_SUSPECT
+    assert repo.get_case(case.case_id).verdict == VERDICT_SUSPECT
+    assert repo.list_history(case.case_id)[-1].verdict == VERDICT_SUSPECT
 
 
 def test_판정을_안주면_케이스의_판정은_그대로이고_history는_None(repo, case):
@@ -460,9 +460,9 @@ def test_다음_판정이_이전_판정을_덮어쓴다(repo, case):
     repo.change_status(case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=VERDICT_NORMAL)
     tick()
     out = repo.change_status(
-        case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=VERDICT_PNEUMONIA_SUSPECTED,
+        case.case_id, to_status=STATUS_COMPLETED, actor_uid="rv", event="complete", verdict=VERDICT_SUSPECT,
     )
-    assert out.verdict == VERDICT_PNEUMONIA_SUSPECTED
+    assert out.verdict == VERDICT_SUSPECT
 
 
 @pytest.mark.parametrize("bad", ["", "정상", "NORMAL", 1])

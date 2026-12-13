@@ -60,10 +60,12 @@ STATUSES = (
     STATUS_COMPLETED,
 )
 
-# 검토자 판정(완료할 때 고른다): 정상, 폐렴 의심. 화면에는 한국어로 보여 준다(core/state_machine.py).
+# 케이스 판정: 완료할 때 최신 리포트의 판정(meta["verdict"])을 가져와 저장한다(services/review.py).
+# 값은 리포트 판정(core/report.py의 VERDICTS)과 같은 문자열이고, 완료할 수 있는 정상·이상 소견 의심만 들어온다.
+# (판단 보류 "hold"·미정 ""인 리포트로는 완료할 수 없다.) 화면에는 한국어로 보여 준다(core/state_machine.py).
 VERDICT_NORMAL = "normal"
-VERDICT_PNEUMONIA_SUSPECTED = "pneumonia_suspected"
-VERDICTS = (VERDICT_NORMAL, VERDICT_PNEUMONIA_SUSPECTED)
+VERDICT_SUSPECT = "suspect"
+VERDICTS = (VERDICT_NORMAL, VERDICT_SUSPECT)
 
 # runs의 종류. 영상 처리 기록과 AI 추론 기록(ai_classification)을 같은 목록에서 구분한다.
 RUN_KIND_IMAGE = "image_processing"
@@ -123,7 +125,8 @@ class CaseRecord:
     assignee_uid: str | None  # 담당자(배정 전에는 None)
     created_at: datetime  # 등록일
     updated_at: datetime
-    # 검토자 판정(VERDICTS). 처음 완료하기 전에는 None. 재열기해도 지우지 않고 다음 완료 때 덮어쓴다.
+    # 케이스 판정(VERDICTS, 완료할 때 최신 리포트 판정에서 가져옴). 처음 완료하기 전에는 None.
+    # 재열기해도 지우지 않고 다음 완료 때 덮어쓴다.
     # 이 필드가 생기기 전에 저장된 케이스는 None으로 읽는다.
     verdict: str | None = None
 

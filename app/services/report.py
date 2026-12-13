@@ -273,6 +273,17 @@ def has_report(repo: Repo, case_id: str) -> bool:
     return any(n.kind == NOTE_KIND_REPORT for n in repo.list_notes(case_id))
 
 
+def latest_report_verdict(repo: Repo, case_id: str) -> str | None:
+    """가장 최근 리포트의 최신 판에 저장된 판정(meta["verdict"]). 리포트가 없으면 None, 판정이 없으면 "".
+
+    완료 처리 서비스가 케이스 판정으로 쓴다(권한 검사는 부르는 쪽이 한다).
+    """
+    threads = filter_threads(build_threads(repo.list_notes(case_id)), (NOTE_KIND_REPORT,))
+    if not threads:
+        return None
+    return str(threads[-1].latest.meta.get("verdict") or "")
+
+
 def ensure_report_written(repo: Repo, case_id: str) -> None:
     """완료 처리 서비스가 부른다. 리포트가 없으면 NoteError("리포트를 먼저 작성해 주세요.")."""
     if not has_report(repo, case_id):

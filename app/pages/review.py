@@ -3,7 +3,8 @@
 - 케이스는 `st.session_state["selected_case_id"]`(케이스 목록에서 고른 것)를 쓰고, ID를 직접 입력할 수도 있다.
 - 입력칸과 버튼은 권한이 있을 때만 보인다(편의). 최종 검사는 서비스 함수가 한다.
 - 상태 변경: 상태·담당자·판정을 보여 주고, 상태 규칙과 역할을 모두 만족하는 동작만 버튼으로 보여 준다
-  (`review.allowed_actions`). 동작마다 필요한 입력(담당 검토자, 판정, 사유, 보완 메모)을 받는다.
+  (`review.allowed_actions`). 동작마다 필요한 입력(담당 검토자, 사유, 보완 메모)을 받는다.
+  완료에는 입력이 없다. 최신 리포트 판정을 보여 주고, 완료하면 그 판정이 케이스 판정이 된다.
   성공하면 다시 그려 바뀐 상태를 바로 보여 주고, 실패하면 이유(권한, 전이, 조건, 충돌)를 보여 준다.
 - 메모: 입력 → 저장 → 목록(최신 판, "수정됨" 표시, 이전 판 보기, 수정).
 - 리포트: 처리 실행 고르기 → 소견 입력 → 미리보기 → 저장. 저장된 최신 판과 이전 판을 볼 수 있다.
@@ -28,6 +29,7 @@ from app.core.state_machine import (
     TransitionError,
 )
 from app.core.state_machine import VERDICTS as CASE_VERDICTS
+from app.services.repo import STATUS_COMPLETED
 from app.services.cases import CaseError, assignee_candidates, get_visible_case, people_emails, status_label
 from app.services.firebase_client import get_repo_or_stop
 from app.services.notes import (
@@ -44,6 +46,7 @@ from app.services.report import (
     build_report_draft,
     collect_report_runs,
     latest_report,
+    latest_report_verdict,
     save_report,
 )
 from app.services.review import ReviewError, allowed_actions, change_case_status
@@ -111,8 +114,8 @@ def _render_status(repo, actor, case) -> None:
     col1.metric("상태", status_label(case.status))
     col2.metric("담당자", emails.get(case.assignee_uid, case.assignee_uid) if case.assignee_uid else "미배정")
     col3.metric("판정", VERDICT_LABELS.get(case.verdict, case.verdict) if case.verdict else "없음")
-    if case.verdict and case.status != "completed":
-        st.caption("판정은 이전 완료 때 고른 값입니다. 다시 완료하면 새 판정으로 바뀝니다.")
+    if case.verdict and case.status != STATUS_COMPLETED:
+        st.caption("이전 완료 때 저장된 판정입니다. 다시 완료하면 그때의 최신 리포트 판정으로 바뀝니다.")
     st.caption(f"케이스 ID: {case.case_id} · 등록자: {emails.get(case.registrant_uid, case.registrant_uid)}")
     st.button("🕘 이 케이스의 이력 보기", on_click=_go_history)
 
@@ -140,10 +143,7 @@ def _action_form(repo, actor, case, action: str) -> None:
             if not candidates:
                 st.caption("검토자 역할인 사용자가 없습니다. 사용자 메뉴에서 역할을 먼저 지정해 주세요.")
         elif action == COMPLETE:
-            st.caption("리포트(아래 리포트 탭)를 먼저 저장해야 완료할 수 있습니다.")
-            kwargs["verdict"] = st.radio(
-                "검토자 판정", list(CASE_VERDICTS), index=None, format_func=VERDICT_LABELS.get, horizontal=True
-            )
+            _show_report_verdict(repo, case)
         elif action in (REQUEST_REVISION, REOPEN):
             kwargs["reason"] = st.text_area("사유", placeholder="사유를 적어 주세요(필수)")
         elif action == RESUBMIT:
@@ -160,6 +160,20 @@ def _action_form(repo, actor, case, action: str) -> None:
             return
         st.session_state[_FLASH_KEY] = f"'{label}' 완료: 지금 상태는 '{status_label(updated.status)}'입니다."
         st.rerun()
+
+
+def _show_report_verdict(repo, case) -> None:
+    """완료 폼: 완료하면 케이스 판정이 될 최신 리포트 판정을 미리 보여 준다(최종 검사는 서비스가 한다)."""
+    verdict = latest_report_verdict(repo, case.case_id)
+    if verdict is None:
+        st.warning("리포트가 아직 없습니다. 아래 리포트 탭에서 리포트를 먼저 저장해 주세요.")
+    elif verdict in CASE_VERDICTS:
+        st.info(f"최신 리포트 판정: **{VERDICT_LABELS[verdict]}** · 완료하면 이 판정이 케이스 판정으로 저장됩니다.")
+    else:
+        st.warning(
+            f"최신 리포트 판정이 '{VERDICTS.get(verdict, '미정')}'이라 완료할 수 없습니다. "
+            "리포트를 정상 소견 또는 이상 소견 의심으로 다시 저장해 주세요."
+        )
 
 
 # ---------------------------------------------------------------- 메모
