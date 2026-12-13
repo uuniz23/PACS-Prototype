@@ -1,10 +1,11 @@
 """상세·뷰어 화면: PACS식 뷰어. 도구 막대(측정 모드, 밝기·대비, 확대, 보기 필터) → 영상 창 → 상태 줄,
-오른쪽에 영상 정보·AI 참고 의견·측정·정답 박스 카드, 아래에 박스 편집·처리 이력 탭.
+오른쪽에 영상 정보·AI 참고 의견·측정·정답 박스 카드, 아래에 처리 이력.
 
 - 영상 창 네 모서리에 PACS처럼 정보 글자(케이스, 모달리티·촬영 방향, W/L, 필터, 확대, 크기, 간격, AI)를 쓴다.
   OpenCV 글꼴이 한글을 못 그려 영어로 쓴다. 환자 ID는 보이지 않는다.
 - 보기 필터: 원본 / 선명하게(CLAHE) / 잡음 줄이기(Median) / 윤곽 나누기(Otsu). 고르면 처리를 실행해(같은 조건이면
-  기존 결과) 결과를 영상 창에 보여 주고 처리 이력에 남긴다. 파라미터와 "원본과 나란히 비교"는 "세부 설정"에 접어 둔다.
+  기존 결과) 결과를 영상 창에 보여 주고 처리 이력에 남긴다. 파라미터는 "세부 설정"에 접어 두고,
+  "원본과 나란히 비교"(안내문 이미지 뷰어 기준)와 "정답 박스 보이기"는 도구 막대에 둔다.
 
 - 케이스는 `st.session_state["selected_case_id"]`(케이스 목록에서 고른 것)를 쓴다.
 - 박스는 데이터의 정답 표시이며 AI 결과가 아니다. AI 추론 결과(모델의 추정)는 오른쪽의 별도 영역에 나온다.
@@ -15,8 +16,10 @@
   반영해 원본 픽셀 좌표로 바꾼다(`core.viewer.click_to_original`). 좌표를 숫자로 고치는 칸도 접어서 남겨 둔다.
   저장값(좌표·값·단위)을 그대로 보여 주고 다시 계산하지 않는다.
   영상 위에는 분홍색(거리는 선, 넓이는 점선 사각형)으로 겹쳐 그린다. 정답 박스(노란 실선)와 섞이지 않는다.
-- 박스 그리기 방식: 좌표 입력칸. (streamlit-drawable-canvas는 설치는 되지만 최신 Streamlit의 배경 영상 API와
-  맞지 않는 것으로 알려져 있고, Windows·JCloud 설치 부담이 있어 쓰지 않는다.)
+- 박스(정답 표시): 도구 막대의 "박스" 모드에서 측정처럼 두 모서리를 클릭해 그리고, 라벨은 고정 목록(BOX_LABELS)에서
+  고른다. 오른쪽 정답 박스 카드에서 박스를 골라 "다시 그리기"(그 박스를 고침)·"박스 삭제"를 한다. 실제 판독·라벨링
+  도구(OHIF, RSNA 라벨링에 쓴 MD.ai)처럼 영상 위에서 그리고 옆 목록에서 라벨·삭제를 다루는 방식이다.
+  (streamlit-drawable-canvas는 최신 Streamlit과 맞지 않아 쓰지 않는다.)
 - 확대·축소: Streamlit은 칸보다 큰 영상을 칸 너비로 줄이므로, 확대하면 원본의 일부를 잘라 같은 너비로 그린다
   (`core.viewer.view_window` → `render_view`). 보이는 위치는 가로·세로 위치 슬라이더로 옮긴다.
 - 고른 영상은 위젯 밖 키(viewer-image-<case_id>)에도 저장해, 다른 화면에 다녀와도 그대로 남는다.
@@ -117,7 +120,10 @@ except ImportError:  # pragma: no cover - 설치 여부에 따라 다르다
     _click_image = None
 
 SELECTED_CASE_KEY = "selected_case_id"
-TOOL_LABELS = {KIND_DISTANCE: "거리", KIND_AREA: "넓이·ROI"}
+KIND_BOX = "box"  # 도구 막대의 박스 모드(측정이 아니라 정답 박스를 그린다)
+TOOL_LABELS = {KIND_DISTANCE: "거리", KIND_AREA: "넓이·ROI", KIND_BOX: "박스"}
+# 박스 라벨은 고정 목록에서 고른다(오타 방지). RSNA 정답 라벨은 폐 음영(Lung Opacity) 하나다.
+BOX_LABELS = ["lung opacity"]
 
 # 보기 필터: 원본 / 처리 알고리즘. 고르면 처리를 실행해(같은 조건이면 기존 결과) 영상 창에 결과를 보여 주고 이력에 남는다.
 ORIGINAL = "original"
@@ -211,8 +217,6 @@ def render_viewer_page() -> None:
     except (PermissionDenied, MeasurementEditError) as err:
         st.error(err.message)
         return
-    boxes = [Box(a.x, a.y, a.width, a.height) for a in annotations]
-
     left, right = st.columns([5, 2], gap="medium")  # 오른쪽 카드가 너무 좁으면 글자가 한두 자씩 줄바꿈된다
     with right:  # AI 버튼을 누른 결과가 영상 모서리 글자에도 바로 나오도록 오른쪽을 먼저 그린다
         _render_image_info(case, image, dicom)
@@ -221,7 +225,7 @@ def render_viewer_page() -> None:
         with st.container(border=True, key="card-measure"):
             _render_measure_list(repo, actor, case, image, measurements)
         with st.container(border=True, key="card-boxes"):
-            _render_box_summary(annotations)
+            _render_box_list(repo, actor, case, image, annotations)
 
     with left:
         if dicom.meta.pixel_spacing is None:
@@ -245,24 +249,29 @@ def render_viewer_page() -> None:
             st.error(str(err))
             return
 
-        tool = _render_measure_tool(repo, storage, actor, case, image, dicom, mode_slot, action_slot, status, inputs_slot)
+        tool = _render_measure_tool(
+            repo, storage, actor, case, image, dicom, annotations, mode_slot, action_slot, status, inputs_slot
+        )
         with row2:
             view = _render_filter(repo, storage, actor, case, image, level, width, tool.roi, status)
+            show_boxes = st.toggle("정답 박스 보이기", value=True, key=f"bshow-{image.image_id}")
+        editing = st.session_state.get(f"bsel-{image.image_id}")
+        shown_boxes = [
+            Box(a.x, a.y, a.width, a.height) for a in annotations if show_boxes and a.annotation_id != editing
+        ]  # 고치는 중인 박스는 노란색 대신 초록 미리보기로만 그린다
 
         overlays = [_to_overlay(m) for m in measurements] + tool.previews
         corners = _corner_lines(repo, actor, case, image, image_no, len(images), dicom, level, width, zoom, view)
         with stage:
             if view.compare and view.result is not None:
-                _compare(gray, view.result, window, boxes, view.run)
+                _compare(gray, view.result, window, shown_boxes, view.run)
             else:
                 shown = view.result if view.result is not None else gray
-                _show_main(shown, window, boxes, overlays, image, dicom, tool, corners)
-        st.caption("노란 박스: 정답 표시 · 분홍색: 저장된 측정 · 초록색: 지금 찍는 측정(저장 전)")
+                _show_main(shown, window, shown_boxes, overlays, image, dicom, tool, corners)
+        st.caption("노란 박스: 정답 표시 · 분홍색: 저장된 측정 · 초록색: 지금 그리는 측정·박스(저장 전)")
 
-    tab_box, tab_hist = st.tabs(["박스 편집", "처리 이력"])
-    with tab_box:
-        _render_box_editor(repo, storage, actor, case, image, annotations, dicom)
-    with tab_hist:
+    with st.container(border=True, key="card-history"):
+        st.markdown("##### 처리 이력")
         _render_history(repo, storage, actor, image, window)
 
 
@@ -410,9 +419,10 @@ def _render_filter(repo, storage, actor, case, image, level, width, roi, status)
             "넓이·ROI 사각형을 함께 기록 (결과 영상의 ROI 통계를 특징값에 넣기)", value=True, key=f"useroi-{iid}",
             disabled=roi is None, on_change=_mark_filter, args=(iid,),
         )
-        compare = st.checkbox("원본과 나란히 비교해서 보기", key=f"vcompare-{iid}")
         st.caption(f"현재 밝기·대비(중심 {level:g}, 폭 {width:g})를 적용한 8비트 영상에 처리하며, 이 값도 기록됩니다.")
 
+    # 원본과 처리 결과 비교(안내문 이미지 뷰어 필수 기준)는 바로 보이도록 도구 막대에 둔다
+    compare = st.toggle("원본과 나란히 비교", key=f"vcompare-{iid}", disabled=not allowed or choice == ORIGINAL)
     run_key, pending_key = f"vrun-{iid}", f"vpending-{iid}"
     if not allowed:
         with status:
@@ -504,15 +514,73 @@ def _render_image_info(case, image, dicom) -> None:
             st.caption(f"검사 구분({expected})과 DICOM 촬영 방향({m.view_position})이 다릅니다. 등록 정보를 확인해 주세요.")
 
 
-def _render_box_summary(annotations) -> None:
+def _box_name(n: int, a) -> str:
+    return f"{n}. {a.label} ({a.x:g}, {a.y:g}, {a.width:g}×{a.height:g})"
+
+
+def _start_box_edit(image_id: str, ann) -> None:
+    """목록에서 '다시 그리기': 박스 모드로 바꾸고 그 박스의 좌표를 미리 채운다(위젯이 그려지기 전 콜백)."""
+    st.session_state[f"mkind-{image_id}"] = KIND_BOX
+    st.session_state[f"bsel-{image_id}"] = ann.annotation_id
+    st.session_state[f"blabel-{image_id}"] = ann.label
+    st.session_state.pop(f"mfirst-{image_id}-{KIND_BOX}", None)
+    for name, key in _input_keys(image_id, KIND_BOX).items():
+        st.session_state[key] = float(getattr(ann, name))
+
+
+def _start_new_box(image_id: str) -> None:
+    st.session_state[f"mkind-{image_id}"] = KIND_BOX
+    st.session_state.pop(f"bsel-{image_id}", None)
+    _clear_measure(image_id, KIND_BOX)
+
+
+def _cancel_box_edit(image_id: str) -> None:
+    st.session_state.pop(f"bsel-{image_id}", None)
+    _clear_measure(image_id, KIND_BOX)
+
+
+def _render_box_list(repo, actor, case, image, annotations) -> None:
+    """오른쪽 정답 박스 카드: 목록, 그리고 권한이 있으면 새로 그리기·다시 그리기·삭제."""
+    iid = image.image_id
     st.markdown(f"##### 정답 박스 {len(annotations) or ''}".rstrip())
-    st.caption("데이터에 붙은 정답 박스입니다. AI가 찾은 결과가 아닙니다. 고치기는 아래 '박스 편집' 탭에서 합니다.")
+    st.caption("데이터의 정답 표시입니다. AI가 찾은 결과가 아닙니다.")
     if annotations:
+        emails: dict = {}
         st.dataframe(
-            [{"x": a.x, "y": a.y, "width": a.width, "height": a.height, "label": a.label} for a in annotations],
+            [
+                {
+                    "#": n, "라벨": a.label, "위치·크기 (px)": f"({a.x:g}, {a.y:g}) {a.width:g}×{a.height:g}",
+                    "작성자": _author_email(repo, emails, a.author_uid),
+                    "수정": a.updated_at.astimezone(KST).strftime("%m-%d %H:%M"),
+                }
+                for n, a in enumerate(annotations, 1)
+            ],
             hide_index=True,
             width="stretch",
         )
+    else:
+        st.caption("이 영상에는 박스가 없습니다.")
+    if not can(actor, ANNOTATION_EDIT, case):
+        return
+    st.button("새 박스 그리기", key=f"bnew-{iid}", on_click=_start_new_box, args=(iid,), width="stretch")
+    if not annotations:
+        return
+    names = {a.annotation_id: _box_name(n, a) for n, a in enumerate(annotations, 1)}
+    pick = st.selectbox("고를 박스", list(names), format_func=names.get, key=f"bpick-{iid}")
+    chosen = next(a for a in annotations if a.annotation_id == pick)
+    c1, c2 = st.columns(2)
+    c1.button("다시 그리기", key=f"bedit-{iid}", on_click=_start_box_edit, args=(iid, chosen), width="stretch")
+    if c2.button("박스 삭제", key=f"bdel-{iid}", width="stretch"):
+        try:
+            delete_box(repo, actor, pick)
+        except (AnnotationEditError, PermissionDenied) as err:
+            st.error(err.message)
+            return
+        if st.session_state.get(f"bsel-{iid}") == pick:
+            _cancel_box_edit(iid)
+        st.session_state.pop(f"bpick-{iid}", None)
+        st.toast("박스를 삭제했습니다.")
+        st.rerun()
 
 
 # ---------------------------------------------------------------- 측정
@@ -626,28 +694,43 @@ def _render_measure_list(repo, actor, case, image, measurements) -> None:
         st.rerun()
 
 
-def _render_measure_tool(repo, storage, actor, case, image, dicom, mode_slot, action_slot, bar, inputs_slot) -> _Tool:
-    """영상 위 측정 도구: 모드(거리 / 넓이·ROI) → 영상을 두 번 클릭 → 미리보기 → 저장.
+def _render_measure_tool(
+    repo, storage, actor, case, image, dicom, annotations, mode_slot, action_slot, bar, inputs_slot
+) -> _Tool:
+    """영상 위 그리기 도구: 모드(거리 / 넓이·ROI / 박스) → 영상을 두 번 클릭 → 미리보기 → 저장.
 
-    mode_slot·action_slot(도구 막대): 모드, 다시 찍기·저장 버튼. bar(영상 아래 상태 줄): 안내, 미리보기 값, ROI 통계.
+    거리·넓이는 측정으로, 박스는 정답 박스로 저장한다(오른쪽 목록에서 고른 박스를 고치는 중이면 그 박스를 고친다).
+    mode_slot·action_slot(도구 막대): 모드, 라벨, 다시 찍기·저장 버튼. bar(영상 아래 상태 줄): 안내, 미리보기 값, ROI 통계.
     inputs_slot: 좌표 직접 입력(접힘).
     """
     spacing = dicom.meta.pixel_spacing
     if not can(actor, ANNOTATION_EDIT, case):
         with bar:
-            st.info("측정은 관리자와 담당 검토자만 추가·삭제할 수 있습니다. 저장된 측정은 영상과 목록에서 볼 수 있습니다.")
+            st.info("측정과 박스는 관리자와 담당 검토자만 그리고 고칠 수 있습니다. 저장된 것은 영상과 오른쪽 목록에서 볼 수 있습니다.")
         return _Tool()
 
     cols, rows = dicom.meta.columns, dicom.meta.rows
     c_reset, c_save = action_slot, action_slot
     kind = mode_slot.radio(
-        "측정", [KIND_DISTANCE, KIND_AREA], format_func=TOOL_LABELS.get, horizontal=True,
+        "도구", [KIND_DISTANCE, KIND_AREA, KIND_BOX], format_func=TOOL_LABELS.get, horizontal=True,
         key=f"mkind-{image.image_id}",
     )
+    editing = st.session_state.get(f"bsel-{image.image_id}") if kind == KIND_BOX else None
+    editing_no = next((n for n, a in enumerate(annotations, 1) if a.annotation_id == editing), None)
+    if editing and editing_no is None:  # 고치던 박스가 지워졌다
+        st.session_state.pop(f"bsel-{image.image_id}", None)
+        editing = None
+    label = None
+    if kind == KIND_BOX:
+        options = BOX_LABELS + [x for x in [st.session_state.get(f"blabel-{image.image_id}")] if x and x not in BOX_LABELS]
+        label = action_slot.selectbox("라벨", options, key=f"blabel-{image.image_id}")
     k = f"{image.image_id}-{kind}"
     keys = _input_keys(image.image_id, kind)
     if st.session_state.pop(f"mreset-{k}", False):  # 저장한 직후: 입력칸이 그려지기 전에 비운다
         _clear_measure(image.image_id, kind)
+    if st.session_state.pop(f"bdone-{image.image_id}", False):
+        st.session_state.pop(f"bsel-{image.image_id}", None)
+        editing = editing_no = None
     for key in keys.values():
         st.session_state.setdefault(key, None)
 
@@ -673,7 +756,12 @@ def _render_measure_tool(repo, storage, actor, case, image, dicom, mode_slot, ac
     roi = None
     if coords is not None:
         try:
-            if kind == KIND_DISTANCE:
+            if kind == KIND_BOX:
+                if coords["width"] <= 0 or coords["height"] <= 0:
+                    raise ValueError("박스의 폭과 높이는 0보다 커야 합니다.")
+                text = label or ""
+                shown = f"{label} ({coords['x']:g}, {coords['y']:g}) {coords['width']:g}×{coords['height']:g} px"
+            elif kind == KIND_DISTANCE:
                 r = measure_distance((coords["x1"], coords["y1"]), (coords["x2"], coords["y2"]), spacing, cols, rows)
                 text, shown = _overlay_text(kind, r.value, r.unit, None, None), format_measurement(kind, r.value, r.unit)
             else:
@@ -686,13 +774,18 @@ def _render_measure_tool(repo, storage, actor, case, image, dicom, mode_slot, ac
             with msg_slot:
                 st.caption(f"미리보기 없음: {err}")
             coords = None
-    if coords is not None:
-        previews.append(MeasureOverlay(kind, coords, text, pending=True))
+    if coords is not None:  # 박스도 넓이처럼 점선 사각형으로 미리 보여 준다
+        previews.append(MeasureOverlay(KIND_AREA if kind == KIND_BOX else kind, coords, text, pending=True))
 
     clickable = _click_image is not None
     with msg_slot:
+        if editing:
+            st.caption(f"{editing_no}번 박스를 고치는 중입니다. 새 위치의 두 모서리를 클릭한 뒤 '박스 저장'을 누르세요.")
+            st.button("고치기 취소", key=f"bcancel-{image.image_id}", on_click=_cancel_box_edit, args=(image.image_id,))
         if first is not None:
             st.caption(f"첫 점 ({first[0]:g}, {first[1]:g})을 찍었습니다. 두 번째 점을 클릭하세요.")
+        elif coords is not None and kind == KIND_BOX:
+            st.caption(f"미리보기(초록색): {shown}. 다시 클릭하면 새로 그립니다.")
         elif coords is not None:
             st.caption(f"미리보기(초록색): {shown}. 저장하면 서버가 다시 계산해 기록합니다. 다시 클릭하면 새로 찍습니다.")
         elif clickable:
@@ -704,18 +797,25 @@ def _render_measure_tool(repo, storage, actor, case, image, dicom, mode_slot, ac
         "다시 찍기", key=f"mclear-{k}", on_click=_clear_measure, args=(image.image_id, kind),
         disabled=first is None and coords is None,
     )
-    if c_save.button("측정 저장", type="primary", key=f"msave-{k}", disabled=coords is None):
+    save_label = "박스 저장" if kind == KIND_BOX else "측정 저장"
+    if c_save.button(save_label, type="primary", key=f"msave-{k}", disabled=coords is None):
         try:
-            if kind == KIND_DISTANCE:
+            if kind == KIND_BOX and editing:
+                update_box(repo, storage, actor, editing, label=label, **coords)
+            elif kind == KIND_BOX:
+                add_box(repo, storage, actor, image_id=image.image_id, label=label, **coords)
+            elif kind == KIND_DISTANCE:
                 add_distance(repo, storage, actor, image_id=image.image_id, **coords)
             else:
                 add_area(repo, storage, actor, image_id=image.image_id, **coords)
-        except (MeasurementEditError, PermissionDenied) as err:
+        except (MeasurementEditError, AnnotationEditError, PermissionDenied) as err:
             with bar:
                 st.error(err.message)
         else:
             st.session_state[f"mreset-{k}"] = True
-            st.toast("측정을 저장했습니다.")
+            if kind == KIND_BOX:
+                st.session_state[f"bdone-{image.image_id}"] = True  # 다음 화면에서 고치기 상태를 끝낸다
+            st.toast("박스를 저장했습니다." if kind == KIND_BOX else "측정을 저장했습니다.")
             st.rerun()
 
     if roi is None:
@@ -748,47 +848,6 @@ def _render_roi_stats(slot, detail_slot, dicom, box: Box) -> dict | None:
     with detail_slot.expander("ROI를 처리 이력에 넣는 형태 (roi, features)"):
         st.json({"roi": roi, "features": stats_to_dict(stats)})
     return roi
-
-
-# ---------------------------------------------------------------- 박스 편집
-
-
-def _render_box_editor(repo, storage, actor, case, image, annotations, dicom) -> None:
-    if not can(actor, ANNOTATION_EDIT, case):
-        st.info("박스는 관리자와 담당 검토자만 고칠 수 있습니다.")
-        return
-    st.caption(f"좌표는 원본 픽셀 기준입니다. (가로 0–{dicom.meta.columns}, 세로 0–{dicom.meta.rows}, 왼쪽 위가 원점)")
-    options = [None, *[a.annotation_id for a in annotations]]
-    names = {a.annotation_id: f"{n}. {a.label} ({a.x:g}, {a.y:g}, {a.width:g}×{a.height:g})" for n, a in enumerate(annotations, 1)}
-    chosen = st.selectbox(
-        "수정할 박스", options, format_func=lambda v: "새 박스 추가" if v is None else names[v], key=f"box-sel-{image.image_id}"
-    )
-    current = next((a for a in annotations if a.annotation_id == chosen), None)
-    k = f"{image.image_id}-{chosen}"
-    c = st.columns(4)
-    x = c[0].number_input("x", min_value=0.0, value=float(current.x) if current else 0.0, step=1.0, key=f"bx-{k}")
-    y = c[1].number_input("y", min_value=0.0, value=float(current.y) if current else 0.0, step=1.0, key=f"by-{k}")
-    w = c[2].number_input("width", min_value=0.0, value=float(current.width) if current else 10.0, step=1.0, key=f"bw-{k}")
-    h = c[3].number_input("height", min_value=0.0, value=float(current.height) if current else 10.0, step=1.0, key=f"bh-{k}")
-    label = st.text_input("라벨", value=current.label if current else "lung opacity", key=f"bl-{k}")
-
-    b1, b2, _ = st.columns([1, 1, 4])
-    try:
-        if b1.button("저장", type="primary", key=f"bsave-{k}"):
-            if current is None:
-                add_box(repo, storage, actor, image_id=image.image_id, x=x, y=y, width=w, height=h, label=label)
-            else:
-                update_box(repo, storage, actor, current.annotation_id, x=x, y=y, width=w, height=h, label=label)
-            st.session_state.pop(f"box-sel-{image.image_id}", None)
-            st.toast("박스를 저장했습니다.")
-            st.rerun()
-        if current is not None and b2.button("삭제", key=f"bdel-{k}"):
-            delete_box(repo, actor, current.annotation_id)
-            st.session_state.pop(f"box-sel-{image.image_id}", None)
-            st.toast("박스를 삭제했습니다.")
-            st.rerun()
-    except (AnnotationEditError, PermissionDenied) as err:
-        st.error(err.message)
 
 
 # ---------------------------------------------------------------- 영상 처리

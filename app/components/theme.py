@@ -87,6 +87,11 @@ APP_CSS = f"""
 .st-key-viewer-toolbar [data-testid="stBaseButton-secondary"]:disabled,
 .st-key-viewer-toolbar [data-testid="stPopoverButton"]:disabled {{ color: #5A6B82; border-color: #1C2B40; background: #0A1424; }}
 .st-key-viewer-toolbar [data-testid="stPopoverButton"]:disabled p {{ color: #5A6B82 !important; }}
+.st-key-viewer-toolbar [data-testid="stSelectbox"] [role="group"] {{
+  background: #0A1424 !important; border-color: #22344F !important;
+}}
+.st-key-viewer-toolbar [data-testid="stSelectbox"] input {{ color: #E6EDF7 !important; -webkit-text-fill-color: #E6EDF7; }}
+.st-key-viewer-toolbar [data-testid="stSelectbox"] button {{ color: #8FA3BD !important; }}
 /* 도구 막대의 라디오를 세그먼트 버튼처럼 */
 .st-key-viewer-toolbar [data-testid="stRadioGroup"] {{
   gap: 2px; padding: 3px; background: #0A1424; border: 1px solid #22344F; border-radius: 9px; flex-wrap: wrap;
