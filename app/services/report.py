@@ -115,8 +115,8 @@ def algorithm_label(algorithm: str) -> str:
 def pick_report_ai_run(runs: list[RunRecord]) -> RunRecord | None:
     """영상 한 장의 AI 기록(최신이 먼저) 중 리포트에 넣을 것.
 
-    기본 임계값(의심 0.5 / 정상 0.3)으로 낸 기록 중 가장 최근 것을 먼저 고른다. 화면에서 임계값을
-    바꿔 시험해 본 기록이 리포트 판정을 바꾸지 않게 하기 위해서다. 기본값 기록이 없으면 가장 최근 기록.
+    지금 기본 임계값(DEFAULT_*_THRESHOLD)으로 낸 기록 중 가장 최근 것을 먼저 고른다. 기준을 바꾸기 전에
+    다른 임계값으로 낸 기록이 리포트 판정을 바꾸지 않게 하기 위해서다. 기본값 기록이 없으면 가장 최근 기록.
     """
     ai_runs = [r for r in runs if r.kind == RUN_KIND_AI]
     for r in ai_runs:

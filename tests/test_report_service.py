@@ -219,14 +219,14 @@ def test_모아_둔_기록을_넘기면_측정도_다시_읽지_않는다(repo, 
 
 def test_임계값을_바꿔_시험한_AI_기록보다_기본_임계값_기록을_넣는다(repo, case):
     img = add_image(repo, case)
-    default = add_run(repo, img, "m", kind=RUN_KIND_AI, key="d", params={"suspect_threshold": 0.5, "normal_threshold": 0.3},
+    default = add_run(repo, img, "m", kind=RUN_KIND_AI, key="d", params={"suspect_threshold": 0.55, "normal_threshold": 0.25},
                       features={"model": "net", "score": 0.077, "judgment": "normal"})
     add_run(repo, img, "m", kind=RUN_KIND_AI, key="t", params={"suspect_threshold": 0.05, "normal_threshold": 0.02},
             features={"model": "net", "score": 0.077, "judgment": "suspect"})  # 나중에 시험한 기록
     draft = build_report_draft(repo, REVIEWER, case.case_id, now=NOW)
     ai_part = draft.body.split("## AI 추론 결과")[1].split("##")[0]
     assert draft.ai_run_ids == (default.run_id,)
-    assert "의심 0.5 / 정상 0.3" in ai_part and "폐렴 의심" not in ai_part
+    assert "의심 0.55 / 정상 0.25" in ai_part and "폐렴 의심" not in ai_part
 
 
 def test_기본_임계값_기록이_없으면_가장_최근_AI_기록을_넣는다(repo, case):

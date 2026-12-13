@@ -24,10 +24,10 @@ from app.core.classification import (
     "score,expected",
     [
         (0.0, NORMAL),
-        (0.29, NORMAL),
-        (0.3, HOLD),  # 정상 기준과 같으면 보류
-        (0.49, HOLD),
-        (0.5, SUSPECT),  # 의심 기준과 같으면 의심
+        (0.24, NORMAL),
+        (0.25, HOLD),  # 정상 기준(0.25)과 같으면 보류
+        (0.54, HOLD),
+        (0.55, SUSPECT),  # 의심 기준(0.55)과 같으면 의심
         (1.0, SUSPECT),
     ],
 )
@@ -128,3 +128,10 @@ def test_format_metric():
     assert format_metric(None) == "계산 불가"
     assert format_metric(0.66666) == "0.667"
     assert format_metric(0.5, digits=1) == "0.5"
+
+
+def test_기본_임계값은_951장_평가로_정한_값이다():
+    """바꾸려면 reports/ai_eval/large/threshold_choice.md와 README "AI 모델" 표를 함께 고친다."""
+    from app.core.classification import DEFAULT_NORMAL_THRESHOLD, DEFAULT_SUSPECT_THRESHOLD
+
+    assert (DEFAULT_SUSPECT_THRESHOLD, DEFAULT_NORMAL_THRESHOLD) == (0.55, 0.25)

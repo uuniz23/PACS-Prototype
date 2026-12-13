@@ -547,7 +547,7 @@ def _render_ai(repo, storage, actor, case, image) -> None:
     shown_key = f"ai-shown-{image.image_id}"
 
     if can(actor, AI_INFER, case):
-        # 판정 기준(의심 ≥ 0.5, 정상 < 0.3)은 성능 평가로 정한 고정값이다(README "AI 모델"). 사용자는 바꾸지 않는다.
+        # 판정 기준(의심 ≥ 0.55, 정상 < 0.25)은 성능 평가로 정한 고정값이다(README "AI 모델"). 사용자는 바꾸지 않는다.
         if st.button("AI 추론", key=f"ai-run-{image.image_id}", type="primary", use_container_width=True):
             try:
                 with st.spinner("AI 추론 중입니다... 처음 실행은 모델을 불러오느라 시간이 더 걸립니다."):

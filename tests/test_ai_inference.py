@@ -81,7 +81,7 @@ def test_추론하면_점수와_판정이_runs에_기록된다(repo, storage, im
     assert not out.reused
     assert (r.kind, r.algorithm, r.version, r.actor_uid) == (RUN_KIND_AI, classifier.MODEL_NAME, classifier.WEIGHTS, "r1")
     assert r.image_id == image.image_id and r.roi is None and r.result_path == ""
-    assert r.params == {"suspect_threshold": 0.5, "normal_threshold": 0.3}
+    assert r.params == {"suspect_threshold": 0.55, "normal_threshold": 0.25}
     f = r.features
     assert (f["score"], f["judgment"], f["model"], f["weights"]) == (0.8123, "suspect", classifier.MODEL_NAME, classifier.WEIGHTS)
     assert f["inference_seconds"] >= 0 and f["model_load_seconds"] >= 0
@@ -94,7 +94,7 @@ def test_점수에_따라_의심_정상_보류로_판정한다(repo, storage, im
     r = infer(repo, storage, image, fake=FakeModel(score)).run
     view = describe_ai_run(r)
     assert (r.features["judgment"], view.judgment_label, view.score) == (judgment, label, score)
-    assert (view.suspect_threshold, view.normal_threshold) == (0.5, 0.3)
+    assert (view.suspect_threshold, view.normal_threshold) == (0.55, 0.25)
 
 
 def test_관리자와_담당_검토자는_실행할_수_있다(repo, storage, image):
@@ -112,7 +112,7 @@ def test_권한이_없으면_거부하고_모델도_부르지_않는다(repo, st
 def test_같은_조건으로_다시_실행하면_기록이_늘지_않고_모델도_다시_돌리지_않는다(repo, storage, image):
     fake = FakeModel()
     first = infer(repo, storage, image, fake=fake)
-    again = infer(repo, storage, image, fake=fake, suspect_threshold=0.5, normal_threshold=0.3)
+    again = infer(repo, storage, image, fake=fake, suspect_threshold=0.55, normal_threshold=0.25)
     assert again.reused and again.run.run_id == first.run.run_id
     assert fake.calls == 1 and len(repo.list_runs(image.image_id)) == 1
 
@@ -230,7 +230,7 @@ def test_요약_리포트에_AI_결과가_들어간다(repo, storage, image, cas
     body = build_report_draft(repo, REVIEWER, case.case_id).body
     ai_part = body.split("## AI 추론 결과")[1].split("##")[0]
     assert classifier.MODEL_NAME in ai_part and "0.9" in ai_part and "폐렴 의심" in ai_part
-    assert "의심 0.5 / 정상 0.3" in ai_part
+    assert "의심 0.55 / 정상 0.25" in ai_part
 
 
 def test_AI_기록은_결과_영상을_읽으려_하면_안내한다(repo, storage, image):

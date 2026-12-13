@@ -123,13 +123,13 @@ def test_이력_목록에_AI_추론이_종류와_함께_나온다(repo, tmp_path
 
 
 def test_판정_기준은_고정값이고_사용자가_바꾸는_칸이_없다(repo, tmp_path):
-    """AI는 참고 의견이다. 기준(의심 ≥ 0.5, 정상 < 0.3)은 평가로 정한 고정값이라 화면에서 바꾸지 않는다."""
+    """AI는 참고 의견이다. 기준(의심 ≥ 0.55, 정상 < 0.25)은 평가로 정한 고정값이라 화면에서 바꾸지 않는다."""
     case, images = make_case(repo, tmp_path)
     at = open_viewer(login_as(repo, tmp_path, "admin"), case.case_id)  # 관리자도 마찬가지
     assert not [n for n in at.number_input if "기준" in n.label]
     assert not [e for e in at.expander if "임계값" in e.label]
     main_buttons(at, "AI 추론")[0].click().run()
     (run,) = ai_runs(repo, images[0])
-    assert (run.params["suspect_threshold"], run.params["normal_threshold"]) == (0.5, 0.3)
-    assert any("판정 기준: 점수 0.5 이상 의심 · 0.3 미만 정상" in c.value for c in at.caption)
+    assert (run.params["suspect_threshold"], run.params["normal_threshold"]) == (0.55, 0.25)
+    assert any("판정 기준: 점수 0.55 이상 의심 · 0.25 미만 정상" in c.value for c in at.caption)
     assert any("AI 참고 의견" in m.value for m in at.markdown)
