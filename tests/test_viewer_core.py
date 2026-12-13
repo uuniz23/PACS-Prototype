@@ -8,6 +8,7 @@ from app.core.roi import RoiError, roi_stats
 from app.core.run_key import RunKeyError, make_run_key, result_file_name
 from app.core.viewer import (
     click_to_original,
+    draw_corner_text,
     measure_click,
     overlay_boxes,
     rect_from_drag,
@@ -163,3 +164,28 @@ def test_ROI는_걸친_픽셀을_모두_포함하고_영상_안으로_맞춘다(
     assert roi_from_rect(Box(1.4, 2.6, 3.0, 1.0), 48, 64) == {"x": 1, "y": 2, "width": 4, "height": 2}
     assert roi_from_rect(Box(40.5, 60.2, 20, 20), 48, 64) == {"x": 40, "y": 60, "width": 8, "height": 4}
     assert roi_from_rect(Box(5, 5, 0, 3), 48, 64) is None
+
+
+# ---------------------------------------------------------------- 모서리 정보 글자
+
+
+def test_모서리_글자는_네_모서리에만_그리고_입력은_그대로다():
+    rgb = np.full((600, 600, 3), 128, dtype=np.uint8)
+    out = draw_corner_text(rgb, {"tl": ["CR CHEST AP"], "tr": ["W 400 L 40"], "bl": ["Zoom 1.00x"], "br": ["0.14 mm"]})
+    assert out.shape == rgb.shape and (rgb == 128).all()
+    changed = (out != 128).any(axis=2)
+    h, w = changed.shape
+    for ys, xs in ((slice(0, h // 4), slice(0, w // 2)), (slice(0, h // 4), slice(w // 2, w)),
+                   (slice(3 * h // 4, h), slice(0, w // 2)), (slice(3 * h // 4, h), slice(w // 2, w))):
+        assert changed[ys, xs].any()
+    assert not changed[h // 3: 2 * h // 3, :].any()  # 가운데(영상 내용)는 건드리지 않는다
+
+
+def test_한글은_물음표로_바꾸고_작은_영상도_오류없이_그린다():
+    out = draw_corner_text(np.zeros((40, 30, 3), dtype=np.uint8), {"tl": ["검사 AP", ""], "br": []})
+    assert out.shape == (40, 30, 3)
+
+
+def test_모서리_이름이_잘못되면_오류():
+    with pytest.raises(ValueError):
+        draw_corner_text(np.zeros((10, 10, 3), dtype=np.uint8), {"top": ["x"]})

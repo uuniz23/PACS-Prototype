@@ -82,6 +82,44 @@ def view_window(
     return ViewWindow(x0, y0, w, h, display_width / w)
 
 
+CORNERS = ("tl", "tr", "bl", "br")
+
+
+def _ascii(text: str) -> str:
+    """OpenCV 글꼴은 ASCII만 그린다. 그 밖의 글자는 ?로 바꾼다."""
+    return "".join(ch if 32 <= ord(ch) < 127 else "?" for ch in text)
+
+
+def draw_corner_text(rgb: np.ndarray, corners: dict[str, list[str]]) -> np.ndarray:
+    """PACS처럼 영상 네 모서리에 정보 글자를 쓴 복사본을 돌려준다.
+
+    corners: {"tl"|"tr"|"bl"|"br": [줄, ...]}. 오른쪽 모서리는 오른쪽 정렬, 아래 모서리는 아래에서 위로 쌓는다.
+    밝은 글자에 검은 테두리를 둘러 어떤 밝기의 영상 위에서도 읽힌다. 글자 크기는 영상 너비에 맞춘다.
+    좌표·크기는 바뀌지 않으므로 클릭 좌표 변환에 영향이 없다.
+    """
+    out = np.ascontiguousarray(rgb).copy()
+    h, w = out.shape[:2]
+    scale = min(max(w / 1500, 0.35), 0.7)
+    thick = 1
+    line_h = int(cv2.getTextSize("Ag", cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][1] * 1.9) + 1
+    pad = max(int(w * 0.012), 4)
+    for corner, lines in corners.items():
+        if corner not in CORNERS:
+            raise ValueError(f"모서리 이름이 잘못되었습니다: {corner}")
+        lines = [_ascii(t) for t in lines if t]
+        if corner.startswith("b"):
+            lines = list(reversed(lines))
+        for i, text in enumerate(lines):
+            tw = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0]
+            x = pad if corner.endswith("l") else w - pad - tw
+            y = pad + line_h * (i + 1) - line_h // 4 if corner.startswith("t") else h - pad - line_h * i
+            # 테두리: 같은 굵기로 주변 8칸에 검게 찍는다(굵기를 바꾸면 OpenCV 글자 간격이 달라져 끝이 번진다)
+            for dx, dy in ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)):
+                cv2.putText(out, text, (x + dx, y + dy), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thick, cv2.LINE_AA)
+            cv2.putText(out, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (220, 230, 242), thick, cv2.LINE_AA)
+    return out
+
+
 def click_to_original(
     value: object, window: ViewWindow, shown_width: int, shown_height: int, cols: int, rows: int
 ) -> tuple[float, float] | None:
