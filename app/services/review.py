@@ -9,8 +9,9 @@
     4. `repo.change_status()`로 저장한다. `expected_status`에 1에서 읽은 상태를 넘겨,
        그사이 다른 사람이 상태를 바꿨으면 저장하지 않고 ReviewConflictError를 낸다.
 
-- 재열기해도 판정은 지우지 않는다. 다음 완료 때 덮어쓰고, 이전 판정은 history에 남아 있다.
-- 완료 조건 "리포트 작성됨"은 리포트 서비스(`report.has_report`)로 확인한다.
+- 완료할 때 판정은 따로 받지 않는다. 최신 리포트 판정(`report.latest_report_verdict`)을 케이스 판정으로 저장한다.
+  리포트가 없거나, 판정이 판단 보류·미정이면 완료할 수 없다(검사는 `check_transition`).
+- 재열기해도 판정은 지우지 않는다. 다음 완료 때 그때의 최신 리포트 판정으로 덮어쓰고, 이전 판정은 history에 남아 있다.
 - 재제출 메모는 메모 서비스(`notes.save_resubmit_note`, 종류 resubmit)로 먼저 저장하고 상태를 바꾼다.
   같은 메모를 history의 사유(reason)에도 남겨 이력 화면에서 바로 보이게 한다.
 - 이 파일은 streamlit을 import하지 않는다.
@@ -44,7 +45,7 @@ from app.services.permissions import (
     uid_of,
 )
 from app.services.repo import CaseRecord, ConflictError, HistoryRecord, NotFoundError, Repo
-from app.services.report import has_report
+from app.services.report import latest_report_verdict
 
 # 동작마다 필요한 권한(design.md 6절)
 ACTION_PERMISSIONS = {
@@ -86,11 +87,6 @@ def _clean(text: str | None) -> str | None:
     return text.strip() if isinstance(text, str) and text.strip() else None
 
 
-def _report_written(repo: Repo, case: CaseRecord) -> bool:
-    """완료 조건 "리포트 작성됨": 이 케이스에 리포트(종류 report)가 하나 이상 있는가(Task 12 리포트 서비스)."""
-    return has_report(repo, case.case_id)
-
-
 def allowed_actions(actor: Any, case: CaseRecord) -> list[str]:
     """이 사용자가 지금 이 케이스에 할 수 있는 동작(화면 버튼용). 상태 규칙과 권한을 모두 만족하는 것만."""
     return [a for a in available_actions(case.status) if can(actor, ACTION_PERMISSIONS[a], case)]
@@ -105,11 +101,11 @@ def change_case_status(
     assignee_uid: str | None = None,
     reason: str | None = None,
     note: str | None = None,
-    verdict: str | None = None,
 ) -> CaseRecord:
     """케이스 상태를 바꾸고 바뀐 케이스를 돌려준다.
 
-    동작별 입력: 담당 배정 `assignee_uid`, 완료 `verdict`, 보완 요청·재열기 `reason`, 재제출 `note`.
+    동작별 입력: 담당 배정 `assignee_uid`, 보완 요청·재열기 `reason`, 재제출 `note`.
+    완료는 입력이 없다. 최신 리포트 판정을 읽어 케이스 판정으로 저장한다.
     거부: 권한 없음 PermissionDenied, 전이표에 없거나 조건 미충족 TransitionError,
     케이스 없음·담당자가 검토자가 아님 ReviewError, 다른 사람이 먼저 바꿈 ReviewConflictError.
     """
@@ -123,6 +119,7 @@ def change_case_status(
     image_count = 0
     if action == ASSIGN:
         image_count = len(repo.list_images(case.case_id))
+    report_verdict = latest_report_verdict(repo, case.case_id) if action == COMPLETE else None
     to_status = check_transition(
         case.status,
         action,
@@ -130,8 +127,8 @@ def change_case_status(
         image_count=image_count,
         reason=reason,
         note=note,
-        verdict=verdict,
-        report_written=_report_written(repo, case) if action == COMPLETE else False,
+        verdict=report_verdict,
+        report_written=report_verdict is not None,
     )
     if action == ASSIGN:
         user = repo.get_user(assignee_uid)
@@ -157,7 +154,7 @@ def change_case_status(
             reason=reason if action in (REQUEST_REVISION, REOPEN, RESUBMIT) else None,
             assignee_uid=assignee_uid if action == ASSIGN else None,
             expected_status=case.status,
-            verdict=verdict if action == COMPLETE else None,
+            verdict=report_verdict if action == COMPLETE else None,
         )
     except ConflictError as err:
         raise ReviewConflictError() from err

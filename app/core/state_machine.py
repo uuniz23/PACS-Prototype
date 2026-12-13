@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from app.core.report import VERDICTS as REPORT_VERDICTS
 from app.services.repo import (
     STATUS_ASSIGNED,
     STATUS_COMPLETED,
@@ -20,8 +21,6 @@ from app.services.repo import (
     STATUS_NEEDS_REVISION,
     STATUS_RECEIVED,
     STATUSES,
-    VERDICT_NORMAL,
-    VERDICT_PNEUMONIA_SUSPECTED,
     VERDICTS,
 )
 
@@ -47,10 +46,8 @@ EVENT_LABELS = {
     REOPEN: "재열기",
 }
 
-VERDICT_LABELS = {
-    VERDICT_NORMAL: "정상",
-    VERDICT_PNEUMONIA_SUSPECTED: "폐렴 의심",
-}
+# 케이스 판정의 한국어 이름. 리포트 판정과 같은 말을 쓴다("정상 소견", "이상 소견 의심").
+VERDICT_LABELS = {v: REPORT_VERDICTS[v] for v in VERDICTS}
 
 # ---------------------------------------------------------------- 전이표
 # (현재 상태, 동작) -> 다음 상태. 여기에 없는 전이는 모두 거부한다.
@@ -120,7 +117,8 @@ def check_transition(
 
     조건(design.md 5절):
         담당자 배정  담당자(assignee_uid)가 정해졌고 영상(image_count)이 1장 이상
-        완료 처리    검토자 판정(verdict)을 골랐고 리포트가 작성됨(report_written)
+        완료 처리    리포트가 작성됨(report_written)이고, 최신 리포트 판정(verdict)이 정상 소견·이상 소견 의심
+                     (판단 보류·미정이면 거부. verdict는 화면이 아니라 서비스가 최신 리포트에서 읽어 넘긴다)
         보완 요청    사유(reason) 필수
         재제출      보완 내용 메모(note) 필수
         재열기      사유(reason) 필수
@@ -133,10 +131,14 @@ def check_transition(
         if isinstance(image_count, bool) or not isinstance(image_count, int) or image_count < 1:
             raise TransitionError("영상이 1장 이상 있어야 담당자를 배정할 수 있습니다.")
     elif action == COMPLETE:
-        if verdict not in VERDICTS:
-            raise TransitionError("완료하려면 검토자 판정(정상 / 폐렴 의심)을 골라 주세요.")
         if report_written is not True:
-            raise TransitionError("리포트를 작성해야 완료할 수 있습니다.")
+            raise TransitionError("리포트를 먼저 작성해 주세요. 완료하면 최신 리포트의 판정이 케이스 판정이 됩니다.")
+        if verdict not in VERDICTS:
+            name = REPORT_VERDICTS.get(verdict or "", "미정")
+            raise TransitionError(
+                f"리포트 판정이 '{name}'이면 완료할 수 없습니다. "
+                "리포트를 정상 소견 또는 이상 소견 의심으로 다시 저장해 주세요."
+            )
     elif action in (REQUEST_REVISION, REOPEN):
         if not _has_text(reason):
             raise TransitionError(f"'{EVENT_LABELS[action]}'에는 사유를 적어야 합니다.")

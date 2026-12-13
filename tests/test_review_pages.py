@@ -172,7 +172,7 @@ def test_영상이_없으면_배정을_거부한다(repo, tmp_path):
     assert repo.get_case(c.case_id).status == STATUS_RECEIVED
 
 
-def test_담당_검토자는_검토를_시작하고_판정을_골라_완료한다(repo, tmp_path):
+def test_담당_검토자는_검토를_시작하고_리포트_판정으로_완료한다(repo, tmp_path):
     c = new_case(repo, registrant="up-x")
     move(repo, c.case_id, ("assign", STATUS_ASSIGNED, {"assignee_uid": UID}))
     at = open_menu(login_as(repo, tmp_path, "reviewer", selected=c.case_id), REVIEW)
@@ -181,19 +181,29 @@ def test_담당_검토자는_검토를_시작하고_판정을_골라_완료한�
     assert metric(at, "상태") == "검토 중"
     assert labels(at) == ["🕘 이 케이스의 이력 보기", "완료 처리", "보완 요청"]
 
-    submit(at, "완료 처리")  # 판정을 고르지 않음
-    assert "판정" in texts(at.error)
-    assert repo.get_case(c.case_id).status == STATUS_IN_REVIEW
-
-    at.main.radio[0].set_value(VERDICT_NORMAL)
+    assert not at.main.radio  # 완료할 때 판정을 고르는 칸은 없다(리포트 판정을 쓴다)
+    assert "리포트가 아직 없습니다" in texts(at.warning)
     submit(at, "완료 처리")  # 리포트가 아직 없음
-    assert "리포트" in texts(at.error)
+    assert "리포트를 먼저 작성" in texts(at.error)
     assert repo.get_case(c.case_id).status == STATUS_IN_REVIEW
 
-    repo.add_note(case_id=c.case_id, body="# 리포트", author_uid=UID, kind=NOTE_KIND_REPORT)
-    at.main.radio[0].set_value(VERDICT_NORMAL)
+    hold = repo.add_note(
+        case_id=c.case_id, body="# 리포트", author_uid=UID, kind=NOTE_KIND_REPORT, meta={"verdict": "hold"}
+    )
+    at.run()
+    assert "'판단 보류'이라 완료할 수 없습니다" in texts(at.warning)
     submit(at, "완료 처리")
-    assert metric(at, "상태") == "완료" and metric(at, "판정") == "정상"
+    assert "'판단 보류'이면 완료할 수 없습니다" in texts(at.error)
+    assert repo.get_case(c.case_id).status == STATUS_IN_REVIEW
+
+    repo.add_note(  # 리포트를 새 판으로 고쳐 정상 소견으로
+        case_id=c.case_id, body="# 리포트", author_uid=UID, kind=NOTE_KIND_REPORT,
+        replaces_note_id=hold.note_id, meta={"verdict": VERDICT_NORMAL},
+    )
+    at.run()
+    assert "최신 리포트 판정: **정상 소견**" in "\n".join(e.value for e in at.info)
+    submit(at, "완료 처리")
+    assert metric(at, "상태") == "완료" and metric(at, "판정") == "정상 소견"
     assert repo.get_case(c.case_id).verdict == VERDICT_NORMAL
     assert labels(at) == ["🕘 이 케이스의 이력 보기"]  # 재열기는 관리자만
     assert "할 수 있는 상태 변경이 없습니다" in texts(at.caption)
@@ -252,8 +262,8 @@ def test_관리자는_재열기할_수_있고_이전_판정을_안내한다(repo
     assert labels(at) == ["🕘 이 케이스의 이력 보기", "재열기"]
     at.main.text_area[0].input("판정 재검토")
     submit(at, "재열기")
-    assert metric(at, "상태") == "검토 중" and metric(at, "판정") == "정상"
-    assert "이전 완료 때 고른 값" in texts(at.caption)
+    assert metric(at, "상태") == "검토 중" and metric(at, "판정") == "정상 소견"
+    assert "이전 완료 때 저장된 판정" in texts(at.caption)
 
 
 def test_다른_사람이_먼저_바꾸면_새로고침_안내를_보여준다(repo, tmp_path, monkeypatch):
@@ -313,14 +323,14 @@ def test_이력은_시간순_표로_한국어와_이메일을_보여준다(repo,
         ("request_revision", STATUS_NEEDS_REVISION, {"reason": "영상 흐림"}),
         ("resubmit", STATUS_ASSIGNED, {"reason": "교체함"}),
         ("start_review", STATUS_IN_REVIEW, {}),
-        ("complete", STATUS_COMPLETED, {"verdict": "pneumonia_suspected"}),
+        ("complete", STATUS_COMPLETED, {"verdict": "suspect"}),
     )
     at = open_menu(login_as(repo, tmp_path, "admin", selected=c.case_id), HISTORY)
     rows = table_rows(at)
     assert [r["동작"] for r in rows] == ["케이스 등록", "담당자 배정", "검토 시작", "보완 요청", "재제출", "검토 시작", "완료 처리"]
     assert rows[0]["상태 변화"] == "— → 접수"
     assert rows[3]["상태 변화"] == "검토 중 → 보완 필요" and rows[3]["사유·메모"] == "영상 흐림"
-    assert rows[-1]["판정"] == "폐렴 의심" and rows[0]["판정"] == ""
+    assert rows[-1]["판정"] == "이상 소견 의심" and rows[0]["판정"] == ""
     assert rows[0]["실행자"] == "upx@example.com" and rows[1]["실행자"] == "admx@example.com"
     assert rows == sorted(rows, key=lambda r: r["시간"])
     assert "전체 7건 중 최근 7건" in texts(at.caption)
