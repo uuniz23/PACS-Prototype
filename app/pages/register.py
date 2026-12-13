@@ -25,7 +25,7 @@ _LAST_UPLOAD_KEY = "last_upload_result"  # 다시 그린 화면에 업로드 결
 
 
 def render_register_page() -> None:
-    st.title("➕ 케이스 등록")
+    st.title("케이스 등록", anchor=False)
     st.caption("모의 케이스를 등록하고 영상을 올립니다. 실제 환자 정보는 입력하지 않습니다.")
 
     actor = get_actor()

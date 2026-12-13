@@ -4,6 +4,6 @@ import streamlit as st
 
 
 def render_placeholder(title: str, caption: str, task: str) -> None:
-    st.title(title)
+    st.title(title, anchor=False)
     st.caption(caption)
     st.info(f"준비 중입니다. ({task}에서 구현)")

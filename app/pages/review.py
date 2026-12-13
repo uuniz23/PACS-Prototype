@@ -51,7 +51,7 @@ from app.services.report import (
 )
 from app.services.review import ReviewError, allowed_actions, change_case_status
 
-HISTORY_PAGE = "🕘 이력"  # streamlit_app.py의 ROUTES와 같아야 한다(tests/test_review_pages.py가 확인)
+HISTORY_PAGE = "이력"  # streamlit_app.py의 ROUTES와 같아야 한다(tests/test_review_pages.py가 확인)
 _FLASH_KEY = "review_flash"
 
 
@@ -60,7 +60,7 @@ def _when(value) -> str:
 
 
 def render_review_page() -> None:
-    st.title("✅ 검토")
+    st.title("검토", anchor=False)
     st.caption("검토 상태를 바꾸고 메모·리포트를 남깁니다.")
 
     actor = get_actor()
@@ -117,7 +117,7 @@ def _render_status(repo, actor, case) -> None:
     if case.verdict and case.status != STATUS_COMPLETED:
         st.caption("이전 완료 때 저장된 판정입니다. 다시 완료하면 그때의 최신 리포트 판정으로 바뀝니다.")
     st.caption(f"케이스 ID: {case.case_id} · 등록자: {emails.get(case.registrant_uid, case.registrant_uid)}")
-    st.button("🕘 이 케이스의 이력 보기", on_click=_go_history)
+    st.button("이 케이스의 이력 보기", icon=":material/history:", on_click=_go_history)
 
     actions = allowed_actions(actor, case)
     with st.expander("상태 변경", expanded=bool(actions)):

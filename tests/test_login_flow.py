@@ -82,3 +82,20 @@ def test_login_logout_relogin(app):
 
     login(app, "reviewer@example.com", "correct-pw")
     assert not is_login_page(app)
+
+
+def _html_bodies(at):
+    return [h.proto.body for h in at.get("html")]
+
+
+def test_login_page_has_brand_panel_and_scoped_style(app):
+    bodies = _html_bodies(app)
+    assert any("pacs-brand" in b and "흉부 X-ray" in b for b in bodies)  # 왼쪽 소개 영역
+    assert any("<style>" in b and "stFormSubmitButton" in b for b in bodies)  # 로그인 화면 전용 CSS
+    assert not any("<svg" in b for b in bodies)  # st.html은 인라인 svg를 지우므로 그림은 <img> data URI로 넣는다
+    assert [t.value for t in app.title] == ["로그인"]
+
+
+def test_login_style_is_gone_after_login(app):
+    login(app, "reviewer@example.com", "correct-pw")
+    assert not any("pacs-brand" in b or "stFormSubmitButton" in b for b in _html_bodies(app))

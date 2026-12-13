@@ -44,7 +44,7 @@ def login():
 
 
 def open_user_page(at):
-    at.sidebar.radio[0].set_value("👤 사용자").run()
+    at.sidebar.radio[0].set_value("사용자").run()
     assert not at.exception
     return at
 
@@ -54,7 +54,7 @@ def test_로그인하면_역할을_읽어_세션과_사이드바에_보인다(re
     at = login()
     assert not at.exception
     assert at.session_state["auth_role"] == "reviewer"
-    assert any("검토자" in c.value for c in at.sidebar.caption)
+    assert any("pacs-role-badge" in m.value and "검토자" in m.value for m in at.sidebar.markdown)  # 이메일 옆 배지
     assert not any("역할이 지정되지" in w.value for w in at.sidebar.warning)
 
 
