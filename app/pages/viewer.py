@@ -432,7 +432,7 @@ def _render_filter(repo, storage, actor, case, image, level, width, roi, status)
     run_key, pending_key = f"vrun-{iid}", f"vpending-{iid}"
     if not allowed:
         with status:
-            st.caption("보기 필터는 관리자와 담당 검토자만 쓸 수 있습니다. 이전 결과는 처리 이력 탭에서 볼 수 있습니다.")
+            st.caption("보기 필터는 관리자와 담당 검토자만 쓸 수 있습니다. 이전 결과는 아래 처리 이력에서 볼 수 있습니다.")
     if choice == ORIGINAL or not allowed:
         st.session_state.pop(run_key, None)
         st.session_state.pop(pending_key, None)
@@ -675,10 +675,6 @@ def _author_email(repo, cache: dict, uid: str) -> str:
         user = repo.get_user(uid)
         cache[uid] = user.email if user else uid
     return cache[uid]
-
-
-def _spacing_text(m) -> str:
-    return "없음" if m.pixel_spacing is None else f"{m.pixel_spacing[0]:g} × {m.pixel_spacing[1]:g} mm"
 
 
 def _render_measure_list(repo, actor, case, image, measurements) -> None:

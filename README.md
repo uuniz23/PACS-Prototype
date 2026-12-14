@@ -18,7 +18,7 @@ PACS-Prototype/
 │   └── core/                 순수 계산 함수 (DICOM, windowing, 알고리즘, ROI, 측정, 등록 영상 점검 규칙, AI 판정·지표, 리포트 글, 검토 상태 규칙 등)
 ├── scripts/                  앱 밖에서 실행하는 도구 (처음 관리자 지정, 박스 확인, 박스 크기 mm 분포, AI 평가·측정)
 ├── reports/
-│   ├── ai_eval/              AI 성능 평가 결과 (점수·지표·임계값 비교·사례, 영상 제외)
+│   ├── ai_eval/              AI 성능 평가 결과 (점수·지표·임계값 비교·사례, 영상 제외). large/ = 지금 기준을 정한 951장 평가
 │   └── measure/              정답 박스 mm 분포 근거 자료 (표·그림·CSV, 영상 제외)
 ├── tests/                    pytest 테스트
 ├── .streamlit/
@@ -165,9 +165,10 @@ python -c "from app.ai.classifier import load_model; m = load_model(); print([p 
 - 서버(JCloud)가 외부에서 가중치를 받지 못하면, 로컬의 `~/.torchxrayvision/models_data/` 파일을 서버의 같은 위치로 옮깁니다.
 - 화면: 상세·뷰어의 "AI 추론" 버튼(관리자, 담당 검토자). 결과는 처리 이력(runs)에 종류 "AI 추론"으로 남고, 모델은 서버에서 한 번만 불러옵니다.
 - 시간·메모리 측정: `python scripts/measure_ai.py <DICOM 파일> --repeat 5 --users 3` (모델 불러오기, 추론 1회, 동시 사용, 최대 메모리).
-- 성능 평가: 로컬 `data/`에 RSNA 영상과 라벨을 둔 뒤 `python scripts/evaluate_ai.py --n 50` → 결과는 `reports/ai_eval/`.
+- 성능 평가: 로컬 `data/`에 RSNA 영상과 라벨을 둔 뒤 `python scripts/evaluate_ai.py --n 500 --out reports/ai_eval/large`
+  (지금 기준을 정한 951장 평가). 처음 99장 평가는 `--n 50` → `reports/ai_eval/`.
   모델 없이 지표만 다시 계산: `python scripts/evaluate_ai.py --rescore reports/ai_eval/scores.csv`
-- 한계: 소규모 표본이고, RSNA 가중치를 같은 RSNA 데이터로 평가해 실제보다 좋게 나왔을 수 있습니다(`reports/ai_eval/README.md`).
+- 한계: RSNA 가중치를 같은 RSNA 데이터로 평가해 실제보다 좋게 나왔을 수 있고, 양성 비율이 실제보다 높습니다(`reports/ai_eval/large/README.md`).
 
 ## 역할 지정
 
@@ -210,6 +211,7 @@ python -c "from app.ai.classifier import load_model; m = load_model(); print([p 
 
 CI(GitHub Actions)는 **pytest만** 실행합니다. 배포와 비밀 값 사용은 하지 않습니다.
 (pytest는 branch 작업 시 main에서 작동중이던 기능을 훼손했는지 확인하는 과정입니다.)
+
 ## 배포 (JCloud)
 
 서버: JCloud 인스턴스 1대(Ubuntu, micro: vCPU 2 / RAM 2 GiB / 디스크 10 GiB). 서버 접속과 배포 반영은 **팀장만** 합니다. 팀원은 아래 주소에서 확인만 합니다.
@@ -244,7 +246,20 @@ streamlit run streamlit_app.py --server.port 8080 --server.address 0.0.0.0
 
 - 서버에서는 `main`만 받고, **서버 코드는 직접 수정하지 않습니다**(수정은 항상 PR).
 - 반영 후 팀 채널에 "배포 반영함"을 알립니다.
-- 앱이 응답하지 않으면 `tmux attach -t app`으로 들어가 오류 메시지를 확인하고 재시작합니다.
+- 앱이 응답하지 않거나 화면에 "오류가 발생했다"는 안내만 보이면 `tmux attach -t app`으로 들어가 오류 메시지를 확인합니다
+  (화면에는 오류 상세를 보이지 않게 설정해 두었습니다, `showErrorDetails = "none"`).
+
+## 알려진 한계
+
+| 한계 | 이유 | 개선 방향 |
+|---|---|---|
+| 브라우저를 새로고침하면 로그아웃된다 | 로그인 정보를 Streamlit 세션(`session_state`)에 두는데, 새로고침하면 새 세션이 만들어진다 | 만료 시간이 있는 로그인 토큰을 쿠키에 저장해 세션을 이어 간다(보안 검토 필요) |
+| 영상 파일은 올린 컴퓨터에만 있다 | Firebase Storage 대신 서버 디스크에 저장한다(유료 문제). Firestore 정보는 팀이 함께 쓴다 | 시연·운영은 JCloud 한 곳에서. 여러 서버가 필요하면 공용 파일 저장소로 옮긴다 |
+| AI 성능은 실제보다 좋게 나왔을 수 있다 | RSNA 가중치를 같은 RSNA 데이터로 평가했고, 양성 비율이 실제보다 높다 | 다른 기관 데이터나 `densenet121-res224-all` 가중치로 비교 평가 |
+| AI 추론은 한 번에 하나씩 처리한다 | 서버 메모리 2 GiB에서 모델을 여러 번 올리지 않도록 잠금을 둔다 | 사용자가 많으면 추론 서버를 따로 둔다 |
+| 박스·측정을 고치면 이전 값은 남지 않는다 | 박스는 덮어쓰고 측정은 지운 뒤 다시 만든다(메모·리포트·상태 이력은 새 판으로 남음) | 실제 PACS(GSPS)처럼 고칠 때마다 새 판을 쌓는다 |
+
+분석 수치와 AI 결과는 학습용 모의 결과이며 실제 진단에 쓰지 않습니다.
 
 ## 사용한 AI·수업 코드·외부 자료
 

@@ -72,7 +72,7 @@ def status_label(status: str) -> str:
 def register_case(repo: Repo, actor: Any, *, exam_type: str | None) -> CaseRecord:
     """케이스를 등록한다(관리자·등록자). 최초 상태(접수)와 케이스 ID, 등록일은 Repo가 만든다.
 
-    실제 환자 정보와 담당자는 받지 않는다. 담당자는 배정 단계(T11)에서 정한다.
+    실제 환자 정보와 담당자는 받지 않는다. 담당자는 배정 단계(검토 화면, `review.change_case_status`)에서 정한다.
     """
     require(actor, CASE_CREATE)
     exam_type = exam_type.strip() if isinstance(exam_type, str) else ""
@@ -146,7 +146,7 @@ def people_emails(repo: Repo, actor: Any, cases: Iterable[CaseRecord]) -> dict[s
 def assignee_candidates(repo: Repo, actor: Any) -> list[UserRecord]:
     """담당자로 고를 수 있는 사용자(검토자), 이메일 순. 담당 배정 권한이 있는 관리자만 볼 수 있다.
 
-    케이스 목록의 담당자 필터와 담당 배정(T11)에 쓴다. 관리자가 아니면 PermissionDenied.
+    케이스 목록의 담당자 필터와 담당 배정에 쓴다. 관리자가 아니면 PermissionDenied.
     """
     if role_of(actor) != ADMIN or not uid_of(actor):
         # can()은 케이스 없이 부른 case.assign을 거부하므로 역할로 직접 본다(배정은 관리자만, design.md 6절).

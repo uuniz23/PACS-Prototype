@@ -5,7 +5,7 @@
   쓴 영상 처리 run_id와 AI run_id는 meta에 남긴다.
 - 권한: 관리자와 그 케이스의 담당 검토자(`status.change`와 같은 규칙). 권한표에 리포트 행이 없어 이렇게 정했다.
 - 완료 조건: 종류 report인 글이 하나 이상 있어야 한다(`ensure_report_written`, 완료 처리 서비스가 부른다).
-- AI 칸: AI 추론 기록(kind=ai_classification)의 아래 `AI_*` 키를 읽는다. AI 추론 화면(Task 14)은 이 이름으로 저장한다.
+- AI 칸: AI 추론 기록(kind=ai_classification)의 아래 `AI_*` 키를 읽는다. AI 추론 서비스(`ai_inference`)는 이 이름으로 저장한다.
 이 파일은 streamlit을 import하지 않는다.
 """
 
@@ -45,7 +45,7 @@ from app.services.repo import (
 
 REPORT_REQUIRED_MESSAGE = "리포트를 먼저 작성해 주세요."
 
-# AI 추론 기록에서 리포트가 읽는 키 (Task 14는 이 상수를 import해서 저장한다)
+# AI 추론 기록에서 리포트가 읽는 키 (ai_inference가 이 상수를 import해서 저장한다)
 AI_FEATURE_MODEL = "model"  # features: 모델 이름 (없으면 run.algorithm)
 AI_FEATURE_SCORE = "score"  # features: 0~1 점수
 AI_FEATURE_JUDGMENT = "judgment"  # features: "suspect" / "normal" / "hold"
