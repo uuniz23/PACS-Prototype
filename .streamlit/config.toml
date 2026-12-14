@@ -23,6 +23,10 @@ borderColor = "#2A4161"
 [client]
 # 오른쪽 위 Deploy·개발자 메뉴를 숨긴다(남은 표시는 app/components/theme.py CSS로 숨김).
 toolbarMode = "minimal"
+# 예상하지 못한 오류가 나도 화면에는 "오류가 났다"는 짧은 문장만 보이고, 코드 위치·traceback은 보이지 않는다.
+# 자세한 내용은 앱을 실행한 터미널(서버는 tmux 창)에만 찍힌다.
+# 로컬에서 디버깅할 때만: streamlit run streamlit_app.py --client.showErrorDetails=full
+showErrorDetails = "none"
 
 [server]
 headless = true

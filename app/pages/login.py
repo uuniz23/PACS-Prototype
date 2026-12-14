@@ -33,8 +33,7 @@ def render_login_page() -> None:
 
 
 def _render_login_form() -> None:
-    _, center, _ = st.columns([1, 6, 1])
-    with center:
+    with st.container(key="login-form"):  # 너비·가운데 맞춤은 login_theme.py의 .st-key-login-form
         st.title("로그인", anchor=False)
         st.caption("발급받은 계정의 이메일과 비밀번호를 입력하세요.")
 

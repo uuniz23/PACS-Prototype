@@ -17,10 +17,11 @@ streamlit_app.py        진입점
 app/
   pages/                화면 (입력 받기, 서비스 호출, 결과 보여주기만)
   components/           공통 화면 조각 (사이드바 등)
-  core/                 순수 함수: DICOM 읽기, windowing, 알고리즘, ROI, 상태 전이, 검증, AI 판정·지표
+  core/                 순수 함수: DICOM 읽기, windowing, 알고리즘, ROI, 측정, 뷰어 그리기·좌표 변환, 등록 영상 점검(image_check),
+                        상태 전이, 검증, AI 판정·지표, 리포트 글
   ai/                   AI 모델 호출 (torch, torchxrayvision은 여기서만 import)
-  services/             Firebase·파일 저장과 기능별 규칙: auth, repo, storage, permissions, cases, images,
-                        annotations, processing, measurements, ai_inference, notes, report, user_admin
+  services/             Firebase·파일 저장과 기능별 규칙: auth, repo, storage, permissions, cases, images(등록 영상 점검),
+                        annotations, processing, measurements, ai_inference, notes, report, review, case_admin, user_admin
 tests/                  pytest
 ```
 
@@ -122,7 +123,7 @@ Firestore는 표가 아니라 문서 묶음이다. 컬렉션끼리는 ID 값을 
 
 ## 7. 화면 흐름
 
-로그인 → 케이스 등록·업로드(등록 영상 자동 점검 결과 표시) → 케이스 목록(검색, 자동 점검 "확인 필요" 표시·필터) → 케이스 상세(뷰어: 도구 막대의 밝기·대비·확대, 영상 클릭 측정·ROI, 보기 필터(고르면 처리 이력에 기록, 세부 설정에서 원본과 비교), 박스 그리기·다시 그리기·삭제(도구 막대의 박스 모드와 오른쪽 목록, 보이기 토글), AI 추론) → 검토(상태 변경, 메모·리포트) → 이력
+로그인(좁거나 낮은 화면에서는 소개 영역을 줄이거나 숨기고 폼만 가운데) → 케이스 등록·업로드(등록 영상 자동 점검 결과 표시) → 케이스 목록(검색, 자동 점검 "확인 필요" 표시·필터) → 케이스 상세(뷰어: 도구 막대의 밝기·대비·확대, 영상 클릭 측정·ROI, 보기 필터(고르면 처리 이력에 기록, 파라미터는 세부 설정, 원본과 나란히 비교는 도구 막대 토글), 박스 그리기·다시 그리기·삭제(도구 막대의 박스 모드와 오른쪽 목록, 보이기 토글), AI 추론) → 검토(상태 변경, 메모·리포트) → 이력
 
 ## 8. 팀 특화 기능
 
@@ -142,3 +143,10 @@ DICOM PixelSpacing으로 거리·넓이를 mm 단위로 잰다. 영상마다 Pix
   뷰어 영상 정보 카드의 점검 결과. 점검 기능 전에 올린 영상은 관리자가 케이스 목록에서 한 번에 점검한다(`image.recheck`).
 - "확인 필요" 케이스는 `needs_check == true` 질의 한 번으로 찾는다(목록을 그릴 때 DICOM 파일을 다시 읽지 않는다).
 
+## 9. 화면 크기와 오류 표시
+
+- 뷰어 영상은 칸 너비에 맞춰 그리고, 클릭 부품의 틀 높이는 영상 비율(aspect-ratio)로 정해 창 크기를 바꿔도 잘리거나
+  빈칸이 생기지 않는다. 클릭 좌표는 부품이 보고한 표시 크기로 원본 좌표로 바꾸므로 크기가 바뀌어도 맞다.
+- 로그인 화면: 폭 900px 이하에서는 소개 영역이 든 칸을 숨기고 폼(최대 440px)만 가운데 둔다. 높이 860px 이하에서는 소개 영역의 예시 그림을 빼서 한 화면에 들어오게 한다.
+- `.streamlit/config.toml`의 `client.showErrorDetails = "none"`: 예상하지 못한 오류가 나도 화면에는 일반 안내만 보이고,
+  traceback은 서버 터미널에만 남는다.
