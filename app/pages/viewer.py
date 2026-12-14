@@ -346,6 +346,11 @@ def _show_main(gray, window: ViewWindow, boxes, overlays, image, dicom, tool, co
         st.image(rgb, width=rgb.shape[1])
         return
     st.session_state[_view_key(image.image_id)] = (window, rgb.shape[1], rgb.shape[0], dicom.meta.columns, dicom.meta.rows)
+    # 클릭 부품은 처음 그릴 때의 높이를 계속 쓰므로, 창 크기를 바꾸면 영상 아래가 잘리거나 빈칸이 생긴다.
+    # 틀의 높이를 영상 비율로 정해 너비가 바뀔 때마다 높이도 따라가게 한다(클릭 좌표는 부품이 보고한 크기로 바꾸므로 그대로 맞다).
+    st.html(
+        f"<style>.st-key-viewer-stage iframe {{ aspect-ratio: {rgb.shape[1]} / {rgb.shape[0]}; height: auto !important; }}</style>"
+    )
     _click_image(
         rgb, key=tool.click_key, width="stretch", image_format="JPEG", jpeg_quality=90, cursor="crosshair",
         on_click=tool.on_click,
@@ -427,7 +432,7 @@ def _render_filter(repo, storage, actor, case, image, level, width, roi, status)
     run_key, pending_key = f"vrun-{iid}", f"vpending-{iid}"
     if not allowed:
         with status:
-            st.caption("보기 필터는 관리자와 담당 검토자만 쓸 수 있습니다. 이전 결과는 처리 이력 탭에서 볼 수 있습니다.")
+            st.caption("보기 필터는 관리자와 담당 검토자만 쓸 수 있습니다. 이전 결과는 아래 처리 이력에서 볼 수 있습니다.")
     if choice == ORIGINAL or not allowed:
         st.session_state.pop(run_key, None)
         st.session_state.pop(pending_key, None)
@@ -502,7 +507,7 @@ def _render_image_info(repo, case, image, dicom) -> None:
         ("촬영 방향", m.view_position or "-"),
         ("영상 크기", f"{m.columns} × {m.rows} px"),
         ("PixelSpacing", "없음 (픽셀 단위로 측정)" if spacing is None else f"{spacing[0]:g} × {spacing[1]:g} mm"),
-        ("영상 ID", image.image_id[:12] + "…"),
+        ("영상 ID", image.image_id[:8] + "…"),
     ]
     with st.container(border=True, key="card-info"):
         st.markdown("##### 영상 정보")
@@ -670,10 +675,6 @@ def _author_email(repo, cache: dict, uid: str) -> str:
         user = repo.get_user(uid)
         cache[uid] = user.email if user else uid
     return cache[uid]
-
-
-def _spacing_text(m) -> str:
-    return "없음" if m.pixel_spacing is None else f"{m.pixel_spacing[0]:g} × {m.pixel_spacing[1]:g} mm"
 
 
 def _render_measure_list(repo, actor, case, image, measurements) -> None:

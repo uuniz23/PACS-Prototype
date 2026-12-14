@@ -1,4 +1,4 @@
-"""PACS Team - Streamlit 메인 진입점"""
+"""PACS Prototype - Streamlit 메인 진입점 (로그인, 사이드바 메뉴, 화면 연결)"""
 
 import streamlit as st
 

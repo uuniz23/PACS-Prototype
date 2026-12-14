@@ -120,6 +120,14 @@ APP_CSS = f"""
 .st-key-viewer-status p, .st-key-viewer-status [data-testid="stCaptionContainer"] p {{ color: #C9D6E6 !important; font-size: 13px; }}
 .st-key-viewer-status code {{ background: #13233A; color: #E6EDF7; }}
 .st-key-viewer-status [data-testid="stBaseButton-secondary"] {{ background: transparent; border-color: #2A4161; color: #CFDBEA; }}
+/* 창이 좁으면(사이드바를 펼친 노트북 창 등) 오른쪽 카드 칸이 너무 좁아 글자가 한 자씩 줄바꿈된다.
+   이때는 카드들을 영상 아래로 내려 한 줄에 하나씩 놓는다. */
+@media (max-width: 1300px) {{
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-card-info) {{ flex-wrap: wrap; }}
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-card-info) > [data-testid="stColumn"] {{
+    flex: 1 1 100% !important; width: 100% !important; min-width: 100% !important;
+  }}
+}}
 /* 오른쪽 카드의 이름-값 목록 */
 .pacs-kv {{ display: flex; gap: 12px; padding: 3px 0; font-size: 13px; }}
 .pacs-kv span:first-child {{ flex: none; width: 96px; color: #6B778C; }}

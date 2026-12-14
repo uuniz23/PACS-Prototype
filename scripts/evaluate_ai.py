@@ -286,7 +286,6 @@ def main() -> int:
     seconds = time.perf_counter() - started
 
     scores = [r["score"] for r in results]
-    targets = [r["target"] for r in results]
     for r, j in zip(results, judge_all(scores, args.suspect, args.normal)):
         r["judgment"] = j
 

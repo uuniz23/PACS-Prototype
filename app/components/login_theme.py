@@ -118,6 +118,9 @@ LOGIN_CSS = f"""
 .pacs-brand-desc {{ margin: 12px 0 0 0; font-size: 15px; line-height: 1.7; color: #A9BBD3; }}
 .pacs-brand-foot {{ margin: 0; font-size: 12px; color: #8396AF; }}
 
+/* 폼 너비: 화면이 넓어도 좁아도 폼은 읽기 좋은 너비로 가운데 둔다 */
+.st-key-login-form {{ max-width: 440px; width: 100%; margin: 0 auto; }}
+
 /* 안내 상자 */
 .pacs-login-note {{
   display: flex; gap: 12px; align-items: flex-start; margin-top: 8px;
@@ -127,9 +130,17 @@ LOGIN_CSS = f"""
 .pacs-note-icon {{ flex: none; margin-top: 2px; }}
 
 /* 좁은 화면(태블릿·휴대폰)에서는 소개 영역을 숨기고 폼만 보인다 */
+/* 높이가 낮은 화면(노트북 창을 줄였을 때 등): 예시 그림을 빼서 소개 영역이 한 화면에 들어오게 한다 */
+@media (max-height: 860px) {{
+  .pacs-viewer {{ display: none; }}
+  .pacs-brand {{ padding: 36px 44px; gap: 24px; }}
+}}
+
+/* 소개 영역이 든 칸까지 숨겨야 폼이 오른쪽 절반으로 밀리지 않는다 */
 @media (max-width: 900px) {{
   .pacs-brand {{ display: none; }}
-  [data-testid="stMainBlockContainer"], .block-container {{ padding: 32px 20px !important; }}
+  [data-testid="stColumn"]:has(.pacs-brand) {{ display: none; }}
+  [data-testid="stMainBlockContainer"], .block-container {{ padding: 12vh 20px 32px !important; }}
 }}
 </style>
 """
@@ -153,7 +164,7 @@ BRAND_PANEL_HTML = f"""
       <p class="pacs-brand-desc">케이스 배정부터 영상 뷰어, 병변 주석, AI 분류, 거리·넓이 측정, 리포트까지 웹에서 이어서 진행합니다.</p>
     </div>
   </div>
-  <p class="pacs-brand-foot">초급프로젝트 PBL Term Project · 학습용 PACS 프로토타입</p>
+  <p class="pacs-brand-foot">초급프로젝트 PBL Term Project · PACS 프로토타입 · 김진우 장건희 김시온</p>
 </section>
 """
 
