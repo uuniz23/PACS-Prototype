@@ -164,7 +164,7 @@ BRAND_PANEL_HTML = f"""
       <p class="pacs-brand-desc">케이스 배정부터 영상 뷰어, 병변 주석, AI 분류, 거리·넓이 측정, 리포트까지 웹에서 이어서 진행합니다.</p>
     </div>
   </div>
-  <p class="pacs-brand-foot">초급프로젝트 PBL Term Project · 학습용 PACS 프로토타입</p>
+  <p class="pacs-brand-foot">초급프로젝트 PBL Term Project · PACS 프로토타입 · 김진우 장건희 김시온</p>
 </section>
 """
 

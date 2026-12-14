@@ -44,7 +44,8 @@ PACS-Prototype/
 | ROI | 영상에서 사각형을 찍으면 원본 픽셀 값의 평균·표준편차·최소·최대·픽셀 수, 처리 이력에 영역과 특징값 기록 |
 | AI | 폐렴 의심 분류(사전학습 모델, 기준 고정 0.55 / 0.25), "AI 참고 의견"으로 표시하고 기록 |
 | 검토 | 배정 → 검토 시작 → 완료·보완 요청 → 재제출·재열기, 상태 이력, 메모·요약 리포트(새 판으로만 고침) |
-| **특화 기능 1: 측정 도구** | DICOM PixelSpacing으로 거리·넓이를 mm로 측정(영상을 두 번 클릭), 리포트에 자동 포함 |
+| 측정 도구 | DICOM PixelSpacing으로 거리·넓이를 mm로 측정(영상을 두 번 클릭), 리포트에 자동 포함 |
+| **특화 기능 1: 원클릭 보기 필터** | 탭 이동, 알고리즘 선택, 파라미터 입력, 실행, 비교 탭 확인까지의 여러 과정에서 불편함을 느끼고 버튼 한 번에 보기 필터 적용을 할 수 있도록 고침 |
 | **특화 기능 2: 등록 영상 자동 점검** | 업로드 때 검사 구분↔촬영 방향 불일치, 촬영 방향 없음, 흉부 아님, X-ray 아님, PixelSpacing 없음, 중복 등록을 찾아 표시(케이스 목록 "확인 필요"·필터, 뷰어 영상 정보) |
 
 특화 기능의 필요성과 설계는 `design.md` 8절에 있습니다.
@@ -121,6 +122,7 @@ pytest -q         # 결과만 짧게
 - 평소 `pytest`는 Firebase에 연결하지 않습니다(가짜 저장소 사용). 진짜 Firestore로 저장소 코드를 확인하려면 키가 있는 PC에서
   `RUN_FIRESTORE_TESTS=1`을 켜고 `python -m pytest tests/test_repo_contract.py`를 실행합니다.
   이 테스트는 `test_`로 시작하는 임시 컬렉션에만 쓰고 끝나면 지웁니다. (PowerShell: `$env:RUN_FIRESTORE_TESTS=1`)
+
 ## 영상 저장 위치 (업로드)
 
 업로드한 DICOM은 Firebase가 아니라 **서버 디스크**에 저장하고, Firestore `images`에는 저장 루트 기준 상대 경로와
@@ -139,7 +141,7 @@ max_total_gb = 1            # 저장 루트 전체 용량 상한(GB). 중간 크
 - 파일은 `<case_id>/<image_id>/original.dcm`에 저장되고 덮어쓰지 않습니다. 처리 결과는 같은 폴더의 `results/` 아래에 둡니다.
 - `max_file_mb`를 바꾸면 `.streamlit/config.toml`의 `maxUploadSize`(브라우저 업로드 한도, MB)도 같은 값으로 맞춥니다.
 
-## AI 모델 설치 (선택)
+## AI 모델 설치
 
 폐렴 의심 분류에 공개 사전학습 모델을 씁니다. 직접 학습하지 않습니다.
 
@@ -152,7 +154,7 @@ max_total_gb = 1            # 저장 루트 전체 용량 상한(GB). 중간 크
 | 임계값 0.55 / 0.25를 둔 이유 | AI는 보조 정보다. 양성을 "정상"으로 놓치는 것을 가장 피하고(정상 기준 0.3→0.25: 16장→12장), 헛경보는 의심 기준으로 줄임(0.5→0.55: 음성 중 의심 41%→29%). 대신 보류가 6%→17%로 늘어 검토자가 본다. 비교 표: `reports/ai_eval/large/threshold_choice.md` |
 | 코드 | 모델 호출 `app/ai/classifier.py`, 판정·지표 `app/core/classification.py`, 평가 `scripts/evaluate_ai.py`, 화면 추론·기록 `app/services/ai_inference.py` |
 
-AI 패키지가 없어도 앱의 다른 기능과 테스트는 그대로 동작합니다(실제 모델 테스트만 건너뜀).
+AI 패키지가 없어도 앱의 다른 기능과 테스트는 그대로 동작합니다.
 
 ```bash
 # 가상환경을 켠 상태에서. torch는 반드시 CPU 전용으로 먼저 설치합니다.
@@ -233,7 +235,7 @@ streamlit run streamlit_app.py --server.port 8080 --server.address 0.0.0.0
 - 세션 목록: `tmux ls` / 다시 들어가기: `tmux attach -t app`
 - 서버가 재부팅되면 앱이 꺼지므로 위 순서로 다시 실행합니다.
 
-### 배포 반영 (PR 병합 후, 팀장이 서버에서)
+### 배포 반영
 
 ```bash
 tmux attach -t app                   # Ctrl+C로 앱 중지
@@ -244,8 +246,6 @@ streamlit run streamlit_app.py --server.port 8080 --server.address 0.0.0.0
 # Ctrl+B, d
 ```
 
-- 서버에서는 `main`만 받고, **서버 코드는 직접 수정하지 않습니다**(수정은 항상 PR).
-- 반영 후 팀 채널에 "배포 반영함"을 알립니다.
 - 앱이 응답하지 않거나 화면에 "오류가 발생했다"는 안내만 보이면 `tmux attach -t app`으로 들어가 오류 메시지를 확인합니다
   (화면에는 오류 상세를 보이지 않게 설정해 두었습니다, `showErrorDetails = "none"`).
 
@@ -261,7 +261,7 @@ streamlit run streamlit_app.py --server.port 8080 --server.address 0.0.0.0
 
 분석 수치와 AI 결과는 학습용 모의 결과이며 실제 진단에 쓰지 않습니다.
 
-## 사용한 AI·수업 코드·외부 자료
+## 사용한 AI·외부 자료
 
 ### AI 도구
 
@@ -284,9 +284,3 @@ streamlit run streamlit_app.py --server.port 8080 --server.address 0.0.0.0
 | Streamlit, Firebase Authentication·Cloud Firestore(firebase-admin) | 화면, 로그인, 메타데이터 저장 | 각 공식 문서 |
 | pydicom, NumPy, OpenCV | DICOM 읽기, windowing, Median·CLAHE·Otsu, 겹쳐 그리기 | 각 공식 문서 |
 | streamlit-image-coordinates | 뷰어에서 영상 클릭 위치 받기(측정·ROI·박스) | https://github.com/blackary/streamlit-image-coordinates · MIT |
-
-### 수업 자료
-
-| 내용 | 쓴 곳 |
-|---|---|
-| 분류 지표(정확도·정밀도·재현율, 보류 처리) — 12주차 | `app/core/classification.py`, `reports/ai_eval/metrics.md` |
